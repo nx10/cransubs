@@ -8,6 +8,11 @@ declare global {
 		// interface PageState {}
 		// interface Platform {}
 	}
+
+	interface ImportMetaEnv {
+		/** Base URL of the cransubs-server API (default: https://cransubs.fly.dev). */
+		readonly VITE_API_URL?: string;
+	}
 }
 
 export {};

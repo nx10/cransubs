@@ -3,37 +3,36 @@ import { browser } from '$app/environment';
 type Theme = 'light' | 'dark' | 'system';
 
 const STORAGE_KEY = 'cransubs-theme';
+const DARK_QUERY = '(prefers-color-scheme: dark)';
 
 function getStoredTheme(): Theme {
 	if (!browser) return 'system';
-	return (localStorage.getItem(STORAGE_KEY) as Theme) ?? 'system';
+	try {
+		const stored = localStorage.getItem(STORAGE_KEY);
+		return stored === 'light' || stored === 'dark' ? stored : 'system';
+	} catch {
+		return 'system';
+	}
 }
 
-function getSystemPrefersDark(): boolean {
-	if (!browser) return false;
-	return window.matchMedia('(prefers-color-scheme: dark)').matches;
-}
+const mql = browser ? window.matchMedia(DARK_QUERY) : null;
 
 let theme = $state<Theme>(getStoredTheme());
-let isDark = $derived(theme === 'dark' || (theme === 'system' && getSystemPrefersDark()));
+// Kept in sync with the OS setting by the `change` listener below.
+let systemPrefersDark = $state(mql?.matches ?? false);
+let isDark = $derived(theme === 'dark' || (theme === 'system' && systemPrefersDark));
 
-function applyTheme() {
-	if (!browser) return;
-	document.documentElement.classList.toggle('dark', isDark);
-}
+if (mql) {
+	$effect.root(() => {
+		$effect(() => {
+			document.documentElement.classList.toggle('dark', isDark);
+		});
 
-$effect.root(() => {
-	$effect(() => {
-		applyTheme();
-	});
-
-	if (browser) {
-		const mql = window.matchMedia('(prefers-color-scheme: dark)');
-		const handler = () => applyTheme();
+		const handler = (e: MediaQueryListEvent) => (systemPrefersDark = e.matches);
 		mql.addEventListener('change', handler);
 		return () => mql.removeEventListener('change', handler);
-	}
-});
+	});
+}
 
 export function getTheme() {
 	return theme;
@@ -44,12 +43,12 @@ export function getIsDark() {
 }
 
 export function toggleTheme() {
-	if (isDark) {
-		theme = 'light';
-	} else {
-		theme = 'dark';
-	}
+	theme = isDark ? 'light' : 'dark';
 	if (browser) {
-		localStorage.setItem(STORAGE_KEY, theme);
+		try {
+			localStorage.setItem(STORAGE_KEY, theme);
+		} catch {
+			// Storage unavailable (e.g. privacy mode): the choice just won't persist.
+		}
 	}
 }

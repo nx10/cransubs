@@ -1,5 +1,22 @@
 import { compareAsc, parseISO } from 'date-fns';
-import type { CranQueue, CranQueueInfo, Submission, SnapshotContainer } from './types.js';
+import type {
+	CranQueue,
+	CranQueueInfo,
+	Submission,
+	SnapshotContainer,
+	SummaryStats
+} from './types.js';
+
+/** Base URL of the cransubs-server API. Override with `VITE_API_URL` at build/dev time. */
+export const API_BASE_URL: string = (
+	import.meta.env.VITE_API_URL || 'https://cransubs.fly.dev'
+).replace(/\/+$/, '');
+
+/** Public URL of the deployed site, used for shareable tracking links. */
+export const SITE_URL = 'https://nx10.github.io/cransubs';
+
+/** A cold-started server can take ~25 s to capture its first snapshot. */
+export const FETCH_TIMEOUT_MS = 60_000;
 
 // https://journal.r-project.org/archive/2018-1/cran.pdf
 // https://stat.ethz.ch/pipermail/r-package-devel/2019q1/003631.html
@@ -118,9 +135,35 @@ export function find_queue(folder: string) {
 	return CRAN_QUEUES[find_key(folder)];
 }
 
-export async function getSnap(): Promise<SnapshotContainer> {
-	const response = await fetch('https://cransubs.fly.dev/snap');
-	return (await response.json()) as SnapshotContainer;
+export async function getSnap(
+	fetchFn: typeof fetch = fetch,
+	timeoutMs: number = FETCH_TIMEOUT_MS
+): Promise<SnapshotContainer> {
+	let response: Response;
+	try {
+		response = await fetchFn(`${API_BASE_URL}/snap`, {
+			signal: AbortSignal.timeout(timeoutMs)
+		});
+	} catch (e) {
+		if (e instanceof DOMException && e.name === 'TimeoutError') {
+			throw new Error(`The server did not respond within ${Math.round(timeoutMs / 1000)} s.`, {
+				cause: e
+			});
+		}
+		throw new Error(`Could not reach the server (${e instanceof Error ? e.message : e}).`, {
+			cause: e
+		});
+	}
+	if (!response.ok) {
+		throw new Error(
+			`The server responded with HTTP ${response.status}${response.statusText ? ' ' + response.statusText : ''}.`
+		);
+	}
+	const data = (await response.json()) as SnapshotContainer;
+	if (!data?.snapshot || !Array.isArray(data.snapshot.submissions)) {
+		throw new Error('The server returned an unexpected response.');
+	}
+	return data;
 }
 
 export class SubmissionRepo {
@@ -198,6 +241,26 @@ export class SubmissionRepo {
 		return undefined;
 	}
 
+	public get total_packages(): number {
+		return this.queues.reduce((sum, q) => sum + q.queue.length, 0);
+	}
+
+	public summary_stats(): SummaryStats | null {
+		const allSubs = this.queues.flatMap((q) => q.queue);
+		if (allSubs.length === 0) return null;
+		const activeSubs = this.queues
+			.filter((q) => q.info !== CRAN_QUEUES.archive && q.info !== CRAN_QUEUES.other)
+			.flatMap((q) => q.queue);
+		const byTime = (a: string, b: string) => compareAsc(parseISO(a), parseISO(b));
+		const allTimes = allSubs.map((s) => s.file_time).sort(byTime);
+		const activeTimes = activeSubs.map((s) => s.file_time).sort(byTime);
+		return {
+			totalPackages: allSubs.length,
+			newestTime: allTimes[allTimes.length - 1],
+			oldestTime: activeTimes.length > 0 ? activeTimes[0] : allTimes[0]
+		};
+	}
+
 	public filter(str: string): SubmissionRepo {
 		const re = new SubmissionRepo(undefined, this);
 		const str_lower = str.toLowerCase();
@@ -209,17 +272,35 @@ export class SubmissionRepo {
 						...sub,
 						original_position: sub.original_position ?? idx + 1
 					}))
-					.filter((sub) => sub.pkg_name.toLowerCase().search(str_lower) > -1)
+					.filter((sub) => sub.pkg_name.toLowerCase().includes(str_lower))
 			}))
 			.filter((qu) => qu.queue.length > 0);
 		return re;
 	}
 }
 
-export function pkg_url_full(sub: Submission) {
-	return '/pkg#' + encodeURIComponent(sub.pkg_name + '_' + sub.file_time);
+/** Hash fragment identifying one specific submission (name + file time). */
+export function pkg_hash_full(sub: Submission) {
+	return '#' + encodeURIComponent(sub.pkg_name + '_' + sub.file_time);
 }
 
-export function pkg_url_name(sub: Submission) {
-	return '/pkg#' + encodeURIComponent(sub.pkg_name);
+/** Hash fragment identifying the newest submission with this package name. */
+export function pkg_hash_name(sub: Submission) {
+	return '#' + encodeURIComponent(sub.pkg_name);
+}
+
+/** Parse a `/pkg` hash (`#name` or `#name_filetime`) as produced by the helpers above. */
+export function parse_pkg_hash(hash: string): { name: string; file_time?: string } {
+	const id = safeDecodeURIComponent(hash.replace(/^#/, ''));
+	const sep = id.indexOf('_');
+	return sep === -1 ? { name: id } : { name: id.slice(0, sep), file_time: id.slice(sep + 1) };
+}
+
+/** `decodeURIComponent` that returns the input unchanged instead of throwing on malformed input. */
+export function safeDecodeURIComponent(str: string) {
+	try {
+		return decodeURIComponent(str);
+	} catch {
+		return str;
+	}
 }
