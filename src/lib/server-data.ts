@@ -165,11 +165,11 @@ export function isPlaceholderSnapshot(snap: SnapshotContainer): boolean {
 	return snap.snapshot.submissions.length === 0 && !snap.snapshot.capture_duration;
 }
 
-const NOT_READY_MESSAGE = 'The server is still starting up.';
+const NOT_READY_MESSAGE = "The server is starting up or can't reach CRAN right now.";
 
 /** Map a fetch / body-read failure to a user-facing error. */
-function networkError(e: unknown, timeoutMs: number): Error {
-	if (isTimeoutError(e)) {
+function networkError(e: unknown, timeoutMs: number, timedOut: boolean): Error {
+	if (timedOut || isTimeoutError(e)) {
 		return new Error(`The server did not respond within ${Math.round(timeoutMs / 1000)} s.`, {
 			cause: e
 		});
@@ -192,7 +192,7 @@ export async function getSnap(
 		try {
 			response = await fetchFn(`${API_BASE_URL}/snap`, { signal: timeout.signal });
 		} catch (e) {
-			throw networkError(e, timeoutMs);
+			throw networkError(e, timeoutMs, timeout.timedOut);
 		}
 		if (response.status === 503) {
 			throw new NotReadyError(
@@ -210,7 +210,7 @@ export async function getSnap(
 			// The timeout also covers reading the body.
 			data = (await response.json()) as SnapshotContainer;
 		} catch (e) {
-			throw networkError(e, timeoutMs);
+			throw networkError(e, timeoutMs, timeout.timedOut);
 		}
 		if (!data?.snapshot || !Array.isArray(data.snapshot.submissions)) {
 			throw new Error('The server returned an unexpected response.');
@@ -349,11 +349,12 @@ export function validLatestPublication(lp: unknown): LatestPublication | null {
 
 /** Display data for the "latest CRAN publication" tile, or `null` to hide the tile. */
 export function latestPublicationTile(
-	lp: unknown
+	lp: unknown,
+	now: number = Date.now()
 ): (LatestPublication & { ago: string; href: string }) | null {
 	const valid = validLatestPublication(lp);
 	if (!valid) return null;
-	return { ...valid, ago: iso2ago(valid.time), href: cran_pkg_url(valid.pkg_name) };
+	return { ...valid, ago: iso2ago(valid.time, now), href: cran_pkg_url(valid.pkg_name) };
 }
 
 /** CRAN package page. For archived packages, CRAN shows the archival notice there. */

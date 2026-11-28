@@ -1,20 +1,21 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { useLocationHash } from '$lib/hash.svelte.js';
-	import { iso2ago } from '$lib/utils.js';
+	import { useLocationHash } from '#lib/hash.svelte.js';
+	import { iso2ago } from '#lib/utils.js';
+	import { clock } from '#lib/clock.svelte.js';
 	import {
 		latestPublicationTile,
 		pkg_hash_full,
 		safeDecodeURIComponent
-	} from '$lib/server-data.js';
-	import { kindBadge, kindCounts } from '$lib/kind.js';
-	import { snapshots } from '$lib/stores.svelte.js';
-	import KindBadge from '$lib/components/kind-badge.svelte';
-	import LoadError from '$lib/components/load-error.svelte';
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
-	import * as Tooltip from '$lib/components/ui/tooltip/index.js';
+	} from '#lib/server-data.js';
+	import { kindBadge, kindCounts } from '#lib/kind.js';
+	import { snapshots } from '#lib/stores.svelte.js';
+	import KindBadge from '#lib/components/kind-badge.svelte';
+	import LoadError from '#lib/components/load-error.svelte';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.js';
 	import Search from '@lucide/svelte/icons/search';
 	import Package from '@lucide/svelte/icons/package';
 	import Clock from '@lucide/svelte/icons/clock';
@@ -31,7 +32,7 @@
 	let stats = $derived(snapshots.repo?.summary_stats() ?? null);
 
 	// Hidden when the server sends no (valid) `latest_publication`, e.g. older servers.
-	let latest = $derived(latestPublicationTile(snapshots.repo?.latest_publication));
+	let latest = $derived(latestPublicationTile(snapshots.repo?.latest_publication, clock.now));
 
 	/** Kinds counted in queue headers; updates are the common case and not counted. */
 	const COUNTED_KINDS = ['new', 'unarchival'] as const;
@@ -83,7 +84,9 @@
 		<div class="flex items-center gap-2">
 			<Clock class="size-4 opacity-60" />
 			<div>
-				<div class="text-foreground text-sm font-semibold">{iso2ago(data.newestTime)}</div>
+				<div class="text-foreground text-sm font-semibold">
+					{iso2ago(data.newestTime, clock.now)}
+				</div>
 				<div class="text-xs">newest submission</div>
 			</div>
 		</div>
@@ -91,7 +94,9 @@
 		<div class="flex items-center gap-2">
 			<Hourglass class="size-4 opacity-60" />
 			<div>
-				<div class="text-foreground text-sm font-semibold">{iso2ago(data.oldestTime)}</div>
+				<div class="text-foreground text-sm font-semibold">
+					{iso2ago(data.oldestTime, clock.now)}
+				</div>
 				<div class="text-xs">oldest submission</div>
 			</div>
 		</div>
@@ -144,9 +149,9 @@
 							<KindBadge {kind} count={counts[kind]} focusable class="self-center" />
 						{/if}
 					{/each}
-					<span class="text-muted-foreground hidden text-sm sm:inline"
-						>{queue.info.description}</span
-					>
+					<span class="text-muted-foreground hidden text-sm sm:inline">
+						{queue.info.description}
+					</span>
 				</div>
 
 				<!-- Submission rows -->
@@ -155,7 +160,7 @@
 						{#if expandedNames.has(queue.info.name) || idx_sub < 5 || idx_sub > queue.queue.length - 6}
 							{@const kind = kindBadge(sub)}
 							<a
-								href={resolve('/pkg') + pkg_hash_full(sub)}
+								href={resolve('pkg') + pkg_hash_full(sub)}
 								class="hover:bg-muted/50 flex items-center gap-2 border-b px-4 py-2 transition-colors last:border-b-0 sm:gap-3"
 							>
 								<span
@@ -171,7 +176,7 @@
 									<KindBadge {kind} />
 								{/if}
 								<span class="text-muted-foreground ml-auto flex-shrink-0 text-xs">
-									{iso2ago(sub.file_time)}
+									{iso2ago(sub.file_time, clock.now)}
 								</span>
 							</a>
 						{:else if idx_sub === 5}

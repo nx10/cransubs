@@ -11,8 +11,10 @@ import {
 	notReadyDelay,
 	POLL_GRACE_MS,
 	SnapshotStore,
+	snapshotSignature,
 	successDelay,
-	unchangedDelay
+	unchangedDelay,
+	VISIBLE_RETRY_AFTER_MS
 } from './stores.svelte.js';
 import { NotReadyError } from './server-data.js';
 import type { SnapshotContainer } from './types.js';
@@ -89,6 +91,7 @@ describe('poll delays', () => {
 
 describe('SnapshotStore', () => {
 	let doc: FakeDocument;
+	let win: EventTarget;
 	let fetchSnapshot: ReturnType<typeof vi.fn<() => Promise<SnapshotContainer>>>;
 	let store: SnapshotStore;
 	let stop: () => void;
@@ -97,13 +100,15 @@ describe('SnapshotStore', () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(T0);
 		doc = new FakeDocument();
+		win = new EventTarget();
 		fetchSnapshot = vi.fn<() => Promise<SnapshotContainer>>();
 		store = new SnapshotStore({
 			fetchSnapshot,
 			now: () => Date.now(),
 			setTimeout: (fn, ms) => setTimeout(fn, ms),
 			clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-			document: doc as unknown as Document
+			document: doc as unknown as Document,
+			window: win as unknown as Window
 		});
 	});
 
@@ -267,6 +272,97 @@ describe('SnapshotStore', () => {
 		}
 		expect(fetchSnapshot).toHaveBeenCalledTimes(NOT_READY_ERROR_AFTER);
 		expect(store.error).toBeInstanceOf(NotReadyError);
+
+		// From now on, not-ready replies back off exponentially like other errors.
+		const calls = fetchSnapshot.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(errorDelay(1));
+		expect(fetchSnapshot).toHaveBeenCalledTimes(calls + 1);
+		await vi.advanceTimersByTimeAsync(errorDelay(2) - 1);
+		expect(fetchSnapshot).toHaveBeenCalledTimes(calls + 1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(fetchSnapshot).toHaveBeenCalledTimes(calls + 2);
+	});
+
+	it('notices changed kind values even when the number of known kinds is the same', async () => {
+		const a = makeSnap(T0);
+		a.snapshot.submissions[0].kind = 'new';
+		const b = structuredClone(a);
+		b.snapshot.submissions[0].kind = 'unarchival';
+		expect(snapshotSignature(a)).not.toBe(snapshotSignature(b));
+		expect(snapshotSignature(a)).toBe(snapshotSignature(structuredClone(a)));
+
+		fetchSnapshot.mockResolvedValueOnce(a);
+		stop = store.start();
+		await vi.advanceTimersByTimeAsync(0);
+		fetchSnapshot.mockResolvedValueOnce(b);
+		await store.refresh();
+		expect(store.repo?.queues[0].queue[0].kind).toBe('unarchival');
+	});
+
+	it('takes enrichment that arrives later for the same capture_time', async () => {
+		const plain = makeSnap(T0);
+		const enriched = makeSnap(T0);
+		enriched.snapshot.submissions[0].kind = 'new';
+		const withPub = structuredClone(enriched);
+		withPub.snapshot.latest_publication = {
+			time: '2026-01-10T11:00:00Z',
+			pkg_name: 'x',
+			pkg_version: '1'
+		};
+		fetchSnapshot.mockResolvedValueOnce(plain);
+		stop = store.start();
+		await vi.advanceTimersByTimeAsync(0);
+		const first = store.repo;
+
+		fetchSnapshot.mockResolvedValueOnce(enriched);
+		await store.refresh();
+		expect(store.repo).not.toBe(first);
+		expect(store.repo?.queues[0].queue[0].kind).toBe('new');
+
+		const second = store.repo;
+		fetchSnapshot.mockResolvedValueOnce(withPub);
+		await store.refresh();
+		expect(store.repo).not.toBe(second);
+		expect(store.repo?.latest_publication?.pkg_name).toBe('x');
+
+		// Truly unchanged: kept, and counted for the backoff.
+		const third = store.repo;
+		fetchSnapshot.mockResolvedValueOnce(structuredClone(withPub));
+		await store.refresh();
+		expect(store.repo).toBe(third);
+	});
+
+	it('refreshes on return to the tab after an error once the last attempt is over 60 s old', async () => {
+		fetchSnapshot.mockRejectedValue(new Error('down'));
+		stop = store.start();
+		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(errorDelay(1));
+		await vi.advanceTimersByTimeAsync(errorDelay(2));
+		expect(fetchSnapshot).toHaveBeenCalledTimes(3);
+		// The next retry is due in errorDelay(3) = 120 s. After 61 s hidden it is not due yet,
+		// but the last attempt is over a minute old, so returning refreshes at once.
+		doc.setHidden(true);
+		await vi.advanceTimersByTimeAsync(VISIBLE_RETRY_AFTER_MS + 1);
+		expect(fetchSnapshot).toHaveBeenCalledTimes(3);
+		doc.setHidden(false);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(fetchSnapshot).toHaveBeenCalledTimes(4);
+	});
+
+	it('retries at once when the browser comes back online after an error', async () => {
+		fetchSnapshot.mockRejectedValueOnce(new Error('offline'));
+		stop = store.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(store.error).not.toBeNull();
+		fetchSnapshot.mockResolvedValueOnce(makeSnap(T0));
+		win.dispatchEvent(new Event('online'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(fetchSnapshot).toHaveBeenCalledTimes(2);
+		expect(store.error).toBeNull();
+		// No error: `online` does nothing.
+		win.dispatchEvent(new Event('online'));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(fetchSnapshot).toHaveBeenCalledTimes(2);
 	});
 
 	it('backs off when polls keep returning the same snapshot (client clock ahead)', async () => {

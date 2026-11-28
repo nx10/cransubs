@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { snapshots } from '$lib/stores.svelte.js';
-	import { Button } from '$lib/components/ui/button/index.js';
+	import { snapshots } from '#lib/stores.svelte.js';
+	import { Button } from '#lib/components/ui/button/index.js';
 	import CloudOff from '@lucide/svelte/icons/cloud-off';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 

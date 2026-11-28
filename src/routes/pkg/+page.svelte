@@ -1,16 +1,17 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { useLocationHash } from '$lib/hash.svelte.js';
-	import { iso2ago, humanReadableMemoryUnits, copyToClipboard } from '$lib/utils.js';
-	import { SITE_URL, parse_pkg_hash, pkg_hash_full, pkg_hash_name } from '$lib/server-data.js';
-	import { cranLink, kindBadge } from '$lib/kind.js';
-	import { snapshots } from '$lib/stores.svelte.js';
-	import KindBadge from '$lib/components/kind-badge.svelte';
-	import LoadError from '$lib/components/load-error.svelte';
-	import PretestLinks from '$lib/components/pretest-links.svelte';
-	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
+	import { useLocationHash } from '#lib/hash.svelte.js';
+	import { iso2ago, humanReadableMemoryUnits, copyToClipboard } from '#lib/utils.js';
+	import { clock } from '#lib/clock.svelte.js';
+	import { SITE_URL, parse_pkg_hash, pkg_hash_full, pkg_hash_name } from '#lib/server-data.js';
+	import { cranLink, kindBadge } from '#lib/kind.js';
+	import { snapshots } from '#lib/stores.svelte.js';
+	import KindBadge from '#lib/components/kind-badge.svelte';
+	import LoadError from '#lib/components/load-error.svelte';
+	import PretestLinks from '#lib/components/pretest-links.svelte';
+	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import Copy from '@lucide/svelte/icons/copy';
 	import Check from '@lucide/svelte/icons/check';
@@ -26,12 +27,17 @@
 	let kind = $derived(pkg ? kindBadge(pkg[0], true) : null);
 	let cran = $derived(pkg ? cranLink(pkg[0]) : null);
 
-	/** Other versions of this package in the queue (resubmissions), newest first. */
+	/** Newest submission of each other version of this package in the queue (resubmissions). */
 	let otherVersions = $derived.by(() => {
 		if (!pkg || !snapshots.repo) return [];
 		const shown = pkg[0].pkg_version;
-		const versions = snapshots.repo.find_all(pkg[0].pkg_name).map(([sub]) => sub.pkg_version);
-		return [...new Set(versions)].filter((v) => v !== shown);
+		return snapshots.repo
+			.find_all(pkg[0].pkg_name)
+			.map(([sub]) => sub)
+			.filter(
+				(sub, i, all) =>
+					sub.pkg_version !== shown && all.findIndex((s) => s.pkg_version === sub.pkg_version) === i
+			);
 	});
 
 	/** Shown in the (read-only) tracking URL inputs; the copied value keeps the scheme. */
@@ -106,10 +112,10 @@
 					Submitted
 				</div>
 				<div class="text-foreground mt-1 text-2xl font-semibold">
-					{iso2ago(pkg[0].file_time)}
+					{iso2ago(pkg[0].file_time, clock.now)}
 				</div>
 				<div class="text-muted-foreground mt-0.5 text-xs">
-					Oldest in queue: {iso2ago(pkg[1].queue[0].file_time)}
+					Oldest in queue: {iso2ago(pkg[1].queue[0].file_time, clock.now)}
 				</div>
 			</div>
 
@@ -222,16 +228,16 @@
 					CRAN incoming
 					<ExternalLink class="size-3" />
 				</a>
-				<PretestLinks pkg={pkg[0].pkg_name} version={pkg[0].pkg_version} />
+				<PretestLinks sub={pkg[0]} />
 			</div>
-			{#each otherVersions as version (version)}
-				<PretestLinks pkg={pkg[0].pkg_name} {version} showVersion />
+			{#each otherVersions as sub (sub.pkg_version)}
+				<PretestLinks {sub} showVersion />
 			{/each}
 		</div>
 
 		<!-- Last updated -->
 		<div class="text-muted-foreground border-t pt-4 text-xs">
-			Last updated {iso2ago(pkg[0].request_time)}
+			Last updated {iso2ago(pkg[0].request_time, clock.now)}
 		</div>
 	</div>
 {:else}

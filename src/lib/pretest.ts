@@ -2,9 +2,12 @@ import { API_BASE_URL } from './server-data.js';
 import { timeoutSignal } from './utils.js';
 import type { ApiPretest } from './types.js';
 
-export const PRETEST_TIMEOUT_MS = 20_000;
-/** A pretest may still be running: re-ask about "no results" after this long. */
+/** The server answers /pretest within 55 s of the request (including a cold-start wait). */
+export const PRETEST_TIMEOUT_MS = 60_000;
+/** A pretest may still be running: re-ask about missing or partial results after this long. */
 export const PRETEST_NONE_TTL_MS = 5 * 60_000;
+/** After a failed lookup (timeout, 404, ...), retry once after this long. */
+export const PRETEST_RETRY_MS = 30_000;
 
 const PRETEST_BASE = 'https://win-builder.r-project.org/incoming_pretest/';
 
@@ -75,14 +78,39 @@ export async function fetchPretest(
 	}
 }
 
-interface CacheEntry {
+/** Results with both the Windows and the Debian check are final. */
+export function isCompletePretest(result: PretestResult): boolean {
+	return result.status === 'found' && !!result.links.windows && !!result.links.debian;
+}
+
+/**
+ * When to look again while the page stays open, or `null` for never:
+ * complete results are final; missing or partial ones are re-asked after the TTL; failures are
+ * retried once after {@link PRETEST_RETRY_MS} (`failures` = consecutive failures), then after the TTL.
+ */
+export function pretestRefetchDelay(result: PretestResult, failures: number): number | null {
+	if (isCompletePretest(result)) return null;
+	if (result.status === 'unavailable' && failures <= 1) return PRETEST_RETRY_MS;
+	return PRETEST_NONE_TTL_MS;
+}
+
+/** Identifies one submission: a resubmission of the same version gets its own entry. */
+export interface PretestKey {
+	pkg: string;
+	version: string;
+	file_time: string;
+	folder: string;
+}
+
+export interface CacheEntry {
 	result: PretestResult;
 	at: number;
 }
 
 /**
  * Session cache, so that polls and back/forward navigation don't refetch.
- * `found` is kept for the session, `none` for {@link PRETEST_NONE_TTL_MS}, `unavailable` not at all.
+ * Complete results are kept for the session, missing or partial ones for
+ * {@link PRETEST_NONE_TTL_MS}, failures not at all.
  */
 export class PretestCache {
 	#entries = new Map<string, CacheEntry>();
@@ -92,25 +120,134 @@ export class PretestCache {
 		this.#now = now;
 	}
 
-	static key(pkg: string, version: string) {
-		return pkg + '\u0000' + version;
+	static key(k: PretestKey) {
+		return JSON.stringify([k.pkg, k.version, k.file_time, k.folder]);
 	}
 
-	get(pkg: string, version: string): PretestResult | undefined {
-		const key = PretestCache.key(pkg, version);
+	get(k: PretestKey): PretestResult | undefined {
+		return this.getEntry(k)?.result;
+	}
+
+	/** The cached result and when it was fetched, unless expired. */
+	getEntry(k: PretestKey): CacheEntry | undefined {
+		const key = PretestCache.key(k);
 		const entry = this.#entries.get(key);
 		if (!entry) return undefined;
-		if (entry.result.status === 'none' && this.#now() - entry.at > PRETEST_NONE_TTL_MS) {
+		if (!isCompletePretest(entry.result) && this.#now() - entry.at > PRETEST_NONE_TTL_MS) {
 			this.#entries.delete(key);
 			return undefined;
 		}
-		return entry.result;
+		return entry;
 	}
 
-	set(pkg: string, version: string, result: PretestResult) {
+	set(k: PretestKey, result: PretestResult) {
 		if (result.status === 'unavailable') return;
-		this.#entries.set(PretestCache.key(pkg, version), { result, at: this.#now() });
+		this.#entries.set(PretestCache.key(k), { result, at: this.#now() });
 	}
 }
 
 export const pretestCache = new PretestCache();
+
+export interface PretestWatcherDeps {
+	fetch: (key: PretestKey, signal: AbortSignal) => Promise<PretestResult>;
+	cache: PretestCache;
+	now: () => number;
+	setTimeout: (fn: () => void, ms: number) => unknown;
+	clearTimeout: (handle: unknown) => void;
+	document?: Pick<Document, 'hidden' | 'addEventListener' | 'removeEventListener'>;
+}
+
+/**
+ * Looks up the pretest results for one submission while its page is open, re-asking per
+ * {@link pretestRefetchDelay}. Timers pause while the tab is hidden; a check that came due
+ * meanwhile runs when it becomes visible again.
+ */
+export class PretestWatcher {
+	#deps: PretestWatcherDeps;
+	#key: PretestKey;
+	#onResult: (result: PretestResult) => void;
+	#result: PretestResult | null = null;
+	#failures = 0;
+	#dueAt: number | null = null;
+	#timer: unknown = null;
+	#controller: AbortController | null = null;
+	#stopped = false;
+
+	/**
+	 * @param shown A result already on screen for the same package and version (e.g. before the
+	 *   submission moved to another folder). It stays shown until a check returns something better.
+	 */
+	constructor(
+		key: PretestKey,
+		onResult: (result: PretestResult) => void,
+		deps: PretestWatcherDeps,
+		shown: PretestResult | null = null
+	) {
+		this.#key = key;
+		this.#onResult = onResult;
+		this.#deps = deps;
+		this.#result = shown;
+	}
+
+	start() {
+		this.#deps.document?.addEventListener('visibilitychange', this.#arm);
+		const cached = this.#deps.cache.getEntry(this.#key);
+		if (cached) {
+			this.#emit(cached.result);
+			// Re-check when the cached entry expires, not a full TTL from now.
+			const delay = pretestRefetchDelay(cached.result, 0);
+			this.#dueAt = delay === null ? null : cached.at + delay;
+			this.#arm();
+		} else {
+			void this.#run();
+		}
+	}
+
+	stop() {
+		this.#stopped = true;
+		this.#controller?.abort();
+		this.#clearTimer();
+		this.#deps.document?.removeEventListener('visibilitychange', this.#arm);
+	}
+
+	async #run() {
+		this.#dueAt = null;
+		this.#controller = new AbortController();
+		const result = await this.#deps.fetch(this.#key, this.#controller.signal);
+		if (this.#stopped) return;
+		this.#deps.cache.set(this.#key, result);
+		this.#failures = result.status === 'unavailable' ? this.#failures + 1 : 0;
+		// A failed re-check keeps showing the previous result.
+		if (result.status !== 'unavailable' || this.#result === null) this.#emit(result);
+		this.#schedule(pretestRefetchDelay(result, this.#failures));
+	}
+
+	#emit(result: PretestResult) {
+		this.#result = result;
+		this.#onResult(result);
+	}
+
+	#schedule(delay: number | null) {
+		this.#dueAt = delay === null ? null : this.#deps.now() + delay;
+		this.#arm();
+	}
+
+	#clearTimer() {
+		if (this.#timer !== null) {
+			this.#deps.clearTimeout(this.#timer);
+			this.#timer = null;
+		}
+	}
+
+	#arm = () => {
+		this.#clearTimer();
+		if (this.#stopped || this.#dueAt === null || this.#deps.document?.hidden) return;
+		this.#timer = this.#deps.setTimeout(
+			() => {
+				this.#timer = null;
+				void this.#run();
+			},
+			Math.max(this.#dueAt - this.#deps.now(), 0)
+		);
+	};
+}

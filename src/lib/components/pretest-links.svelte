@@ -1,15 +1,16 @@
 <script lang="ts">
-	import { fetchPretest, pretestCache, type PretestResult } from '$lib/pretest.js';
+	import { untrack } from 'svelte';
+	import { browser } from '$app/env';
+	import { fetchPretest, pretestCache, PretestWatcher, type PretestResult } from '#lib/pretest.js';
+	import type { Submission } from '#lib/types.js';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 
 	let {
-		pkg,
-		version,
+		sub,
 		showVersion = false
 	}: {
-		pkg: string;
-		version: string;
+		sub: Pick<Submission, 'pkg_name' | 'pkg_version' | 'file_time' | 'folder'>;
 		/** Prefix with the version (for other submitted versions of the package). */
 		showVersion?: boolean;
 	} = $props();
@@ -18,29 +19,50 @@
 	/** The spinner appears only if the lookup takes a moment, so fast 404s don't flash it. */
 	let showSpinner = $state(false);
 
-	// Runs after render and again only if pkg/version change (not on every snapshot poll, since
-	// those are compared by value). Navigating away aborts the request.
+	// Compared by value, so snapshot polls (new objects, same submission) don't restart the lookup.
+	let pkg = $derived(sub.pkg_name);
+	let version = $derived(sub.pkg_version);
+	let fileTime = $derived(sub.file_time);
+	let folder = $derived(sub.folder);
+
+	/** Package and version of the previous run, to tell a folder move from a different package. */
+	let shownFor: string | null = null;
+
+	// Runs after render. Navigating away (or to another submission) stops it and aborts the request.
 	$effect(() => {
-		const p = pkg;
-		const v = version;
-		const cached = pretestCache.get(p, v);
-		if (cached) {
-			result = cached;
-			return;
+		const key = { pkg, version, file_time: fileTime, folder };
+		const id = JSON.stringify([pkg, version]);
+		// Same package and version (it moved folder or was re-uploaded): keep showing what we had
+		// while re-checking. Otherwise start over.
+		const previous = untrack(() => result);
+		const shown = id === shownFor && previous !== 'loading' ? previous : null;
+		shownFor = id;
+		let spinnerTimer: ReturnType<typeof setTimeout> | undefined;
+		if (!shown) {
+			result = 'loading';
+			showSpinner = false;
+			spinnerTimer = setTimeout(() => (showSpinner = true), 400);
 		}
-		result = 'loading';
-		showSpinner = false;
-		const spinnerTimer = setTimeout(() => (showSpinner = true), 400);
-		const controller = new AbortController();
-		void fetchPretest(p, v, { signal: controller.signal }).then((r) => {
-			if (controller.signal.aborted) return;
-			pretestCache.set(p, v, r);
-			result = r;
-			clearTimeout(spinnerTimer);
-		});
+		const watcher = new PretestWatcher(
+			key,
+			(r) => {
+				clearTimeout(spinnerTimer);
+				result = r;
+			},
+			{
+				fetch: (k, signal) => fetchPretest(k.pkg, k.version, { signal }),
+				cache: pretestCache,
+				now: () => Date.now(),
+				setTimeout: (fn, ms) => setTimeout(fn, ms),
+				clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+				document: browser ? document : undefined
+			},
+			shown
+		);
+		watcher.start();
 		return () => {
 			clearTimeout(spinnerTimer);
-			controller.abort();
+			watcher.stop();
 		};
 	});
 

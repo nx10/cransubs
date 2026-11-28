@@ -1,5 +1,5 @@
 <script lang="ts" module>
-	import type { SubmissionKind } from '$lib/types.js';
+	import type { SubmissionKind } from '#lib/types.js';
 
 	const KIND_CLASSES: Record<SubmissionKind, string> = {
 		new: 'border-emerald-600/30 text-emerald-700 dark:border-emerald-400/30 dark:text-emerald-400',
@@ -9,10 +9,10 @@
 </script>
 
 <script lang="ts">
-	import { KIND_INFO } from '$lib/kind.js';
-	import { cn } from '$lib/utils.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import * as Tooltip from '$lib/components/ui/tooltip/index.js';
+	import { KIND_INFO } from '#lib/kind.js';
+	import { cn } from '#lib/utils.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.js';
 
 	let {
 		kind,

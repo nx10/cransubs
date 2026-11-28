@@ -1,4 +1,4 @@
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import { getSnap, NotReadyError, SubmissionRepo } from './server-data.js';
 import type { SnapshotContainer } from './types.js';
 
@@ -14,7 +14,12 @@ export const MAX_ERROR_DELAY_MS = 10 * 60_000;
 export const NOT_READY_DEFAULT_DELAY_MS = 10_000;
 export const NOT_READY_MIN_DELAY_MS = 5_000;
 export const NOT_READY_MAX_DELAY_MS = 60_000;
-/** Without data, show "still starting" as an error only after this many not-ready replies in a row. */
+/** After an error, returning to the tab refreshes at once if the last attempt is older than this. */
+export const VISIBLE_RETRY_AFTER_MS = 60_000;
+/**
+ * Without data, show "not ready" as an error only after this many not-ready replies in a row.
+ * From then on, not-ready replies also count as failures and back off exponentially.
+ */
 export const NOT_READY_ERROR_AFTER = 6;
 
 /** The server's capture interval in seconds, with a fallback for missing/nonsensical values. */
@@ -54,6 +59,30 @@ export function unchangedDelay(snap: SnapshotContainer, unchanged: number): numb
 	return Math.min(MIN_POLL_DELAY_MS * 2 ** Math.max(unchanged, 1), maxPollDelay(snap));
 }
 
+/**
+ * Identifies what a snapshot shows. The server merges enrichment (`kind`, `latest_publication`)
+ * at serve time and may send nulls right after a cold start, so the same `capture_time` can
+ * still bring new data.
+ */
+export function snapshotSignature(snap: SnapshotContainer): string {
+	const s = snap.snapshot;
+	// FNV-1a over every submission's identity and kind: compact, and any kind change shows.
+	let hash = 0x811c9dc5;
+	for (const sub of s.submissions) {
+		const part = `${sub.pkg_name}\u0000${sub.pkg_version}\u0000${sub.file_time}\u0000${sub.kind ?? ''}\u0001`;
+		for (let i = 0; i < part.length; i++) {
+			hash ^= part.charCodeAt(i);
+			hash = Math.imul(hash, 0x01000193);
+		}
+	}
+	return JSON.stringify([
+		s.capture_time,
+		s.latest_publication ?? null,
+		s.submissions.length,
+		(hash >>> 0).toString(36)
+	]);
+}
+
 /** Retry delay while the server is starting up: `Retry-After` if given, clamped to 5-60 s. */
 export function notReadyDelay(retryAfterMs: number | null): number {
 	const ms = retryAfterMs ?? NOT_READY_DEFAULT_DELAY_MS;
@@ -72,6 +101,8 @@ export interface SnapshotStoreDeps {
 	clearTimeout: (handle: unknown) => void;
 	/** Page visibility; omit outside the browser. */
 	document?: Pick<Document, 'hidden' | 'addEventListener' | 'removeEventListener'>;
+	/** Source of `online` events; omit outside the browser. */
+	window?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
 }
 
 /**
@@ -100,6 +131,10 @@ export class SnapshotStore {
 	#notReady = 0;
 	/** Consecutive successful polls that returned the snapshot already held. */
 	#unchanged = 0;
+	/** {@link snapshotSignature} of the data in `repo`. */
+	#signature: string | null = null;
+	/** When the last fetch started (ms). */
+	#lastAttemptAt = -Infinity;
 
 	constructor(deps: SnapshotStoreDeps) {
 		this.#deps = deps;
@@ -115,6 +150,7 @@ export class SnapshotStore {
 		if (this.#running) return () => this.stop();
 		this.#running = true;
 		this.#deps.document?.addEventListener('visibilitychange', this.#onVisibilityChange);
+		this.#deps.window?.addEventListener('online', this.#onOnline);
 		this.#dueAt = this.#deps.now();
 		if (!this.#hidden()) void this.refresh();
 		return () => this.stop();
@@ -124,6 +160,7 @@ export class SnapshotStore {
 		this.#running = false;
 		this.#clearTimer();
 		this.#deps.document?.removeEventListener('visibilitychange', this.#onVisibilityChange);
+		this.#deps.window?.removeEventListener('online', this.#onOnline);
 	}
 
 	/** Fetch now (no-op if a fetch is already in flight). */
@@ -131,12 +168,17 @@ export class SnapshotStore {
 		if (this.loading) return;
 		this.#clearTimer();
 		this.loading = true;
+		this.#lastAttemptAt = this.#deps.now();
 		try {
 			const snap = await this.#deps.fetchSnapshot();
 			if (!this.#running) return;
-			const unchanged = this.repo !== null && snap.snapshot.capture_time === this.repo.capture_time;
+			const signature = snapshotSignature(snap);
+			const unchanged = this.repo !== null && signature === this.#signature;
 			this.#unchanged = unchanged ? this.#unchanged + 1 : 0;
-			if (!unchanged) this.repo = new SubmissionRepo(snap);
+			if (!unchanged) {
+				this.repo = new SubmissionRepo(snap);
+				this.#signature = signature;
+			}
 			this.error = null;
 			this.#failures = 0;
 			this.#notReady = 0;
@@ -147,14 +189,15 @@ export class SnapshotStore {
 		} catch (e) {
 			if (!this.#running) return;
 			const error = e instanceof Error ? e : new Error(String(e));
-			if (error instanceof NotReadyError) {
-				this.#notReady++;
-				// No data yet: keep the loading state for a while; it is not a real failure.
-				this.error = this.repo === null && this.#notReady < NOT_READY_ERROR_AFTER ? null : error;
+			const notReady = error instanceof NotReadyError;
+			this.#notReady = notReady ? this.#notReady + 1 : 0;
+			if (notReady && this.#notReady < NOT_READY_ERROR_AFTER) {
+				// Probably a cold start: retry soon. Without data, keep the loading state.
+				this.error = this.repo === null ? null : error;
 				this.#dueAt = this.#deps.now() + notReadyDelay(error.retryAfterMs);
 			} else {
+				// A real error, or not ready for too long: report it and back off exponentially.
 				this.error = error;
-				this.#notReady = 0;
 				this.#failures++;
 				this.#dueAt = this.#deps.now() + errorDelay(this.#failures);
 			}
@@ -189,13 +232,21 @@ export class SnapshotStore {
 		if (!this.#running) return;
 		if (this.#hidden()) {
 			this.#clearTimer();
-		} else if (this.#deps.now() >= this.#dueAt) {
-			// A poll (or retry) came due while hidden: refresh right away.
+		} else if (
+			this.#deps.now() >= this.#dueAt ||
+			(this.error !== null && this.#deps.now() - this.#lastAttemptAt > VISIBLE_RETRY_AFTER_MS)
+		) {
+			// A poll came due while hidden, or the last (failed) attempt is a while ago: refresh now.
 			void this.refresh();
 		} else {
 			// Not due yet, also after errors: keep the backoff.
 			this.#schedule();
 		}
+	};
+
+	/** Back online after a failed fetch: retry right away. */
+	#onOnline = () => {
+		if (this.#running && !this.#hidden() && this.error !== null) void this.refresh();
 	};
 }
 
@@ -205,5 +256,6 @@ export const snapshots = new SnapshotStore({
 	now: () => Date.now(),
 	setTimeout: (fn, ms) => setTimeout(fn, ms),
 	clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-	document: browser ? document : undefined
+	document: browser ? document : undefined,
+	window: browser ? window : undefined
 });

@@ -3,12 +3,13 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { toggleTheme, getIsDark } from '$lib/theme.svelte.js';
-	import { effectiveUpdateInterval, snapshots } from '$lib/stores.svelte.js';
-	import { formatSeconds, iso2ago } from '$lib/utils.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Toaster } from '$lib/components/ui/sonner/index.js';
-	import { TooltipProvider } from '$lib/components/ui/tooltip/index.js';
+	import { toggleTheme, getIsDark } from '#lib/theme.svelte.js';
+	import { effectiveUpdateInterval, snapshots } from '#lib/stores.svelte.js';
+	import { formatSeconds, iso2ago } from '#lib/utils.js';
+	import { clock } from '#lib/clock.svelte.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Toaster } from '#lib/components/ui/sonner/index.js';
+	import { TooltipProvider } from '#lib/components/ui/tooltip/index.js';
 	import Sun from '@lucide/svelte/icons/sun';
 	import Moon from '@lucide/svelte/icons/moon';
 	import Package from '@lucide/svelte/icons/package';
@@ -17,7 +18,14 @@
 	let { children } = $props();
 
 	// Polling only ever runs in the browser, never during prerendering.
-	onMount(() => snapshots.start());
+	onMount(() => {
+		const stopSnapshots = snapshots.start();
+		const stopClock = clock.start();
+		return () => {
+			stopSnapshots();
+			stopClock();
+		};
+	});
 </script>
 
 <Toaster />
@@ -59,7 +67,7 @@
 					{/if}
 
 					<a
-						href={resolve('/about')}
+						href={resolve('about')}
 						class="text-muted-foreground hover:text-foreground rounded-md px-3 py-1.5 text-sm transition-colors"
 						class:text-foreground={page.url.pathname.includes('/about')}
 					>
@@ -96,8 +104,9 @@
 				{#if snapshots.repo}
 					{@const repo = snapshots.repo}
 					<span>
-						Updated {iso2ago(repo.capture_time)} in {formatSeconds(repo.capture_duration / 1000)}.
-						Refreshes every {formatSeconds(effectiveUpdateInterval(repo.update_interval))}.
+						Updated {iso2ago(repo.capture_time, clock.now)} in {formatSeconds(
+							repo.capture_duration / 1000
+						)}. Refreshes every {formatSeconds(effectiveUpdateInterval(repo.update_interval))}.
 					</span>
 				{/if}
 

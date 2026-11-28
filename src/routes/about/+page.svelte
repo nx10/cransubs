@@ -31,13 +31,13 @@
 				</p>
 				<p>
 					Both the
-					<a href="https://github.com/nx10/cransubs-server" class="hover:text-foreground underline"
-						>backend</a
-					>
+					<a href="https://github.com/nx10/cransubs-server" class="hover:text-foreground underline">
+						backend
+					</a>
 					and
-					<a href="https://github.com/nx10/cransubs" class="hover:text-foreground underline"
-						>frontend</a
-					>
+					<a href="https://github.com/nx10/cransubs" class="hover:text-foreground underline">
+						frontend
+					</a>
 					are fully open source on GitHub. Issues and contributions are welcome.
 				</p>
 			</div>
@@ -49,9 +49,11 @@
 				<p>
 					The backend lazily fetches data from the CRAN incoming directory (<a
 						href="https://cran.r-project.org/incoming/"
-						class="hover:text-foreground underline">cran.r-project.org/incoming</a
-					>, via FTP) and caches it in memory. When nobody is viewing this page, there is no traffic
-					to CRAN. Concurrent users share the same cached data.
+						class="hover:text-foreground underline"
+					>
+						cran.r-project.org/incoming
+					</a>, via FTP) and caches it in memory. When nobody is viewing this page, there is no
+					traffic to CRAN. Concurrent users share the same cached data.
 				</p>
 				<p>A big thanks to the CRAN team members who review hundreds of packages every week.</p>
 			</div>

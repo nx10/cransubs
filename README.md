@@ -4,7 +4,7 @@ An unofficial tracker for R package submissions in the CRAN incoming queue, at h
 
 ## Development
 
-Requires Node 22.13 or newer.
+Requires Node 22.17+, 24 or 26+.
 
 ```sh
 npm ci

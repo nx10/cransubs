@@ -136,6 +136,18 @@ describe('getSnap', () => {
 		expect(fetchFn).toHaveBeenCalledWith(`${API_BASE_URL}/snap`, expect.anything());
 	});
 
+	it('reports a timeout even when the abort reason is lost (older Safari)', async () => {
+		const fetchFn = vi.fn(
+			(_url: string | URL | Request, init?: RequestInit) =>
+				new Promise<Response>((_, reject) => {
+					init?.signal?.addEventListener('abort', () =>
+						reject(new DOMException('The operation was aborted.', 'AbortError'))
+					);
+				})
+		);
+		await expect(getSnap(fetchFn, 10)).rejects.toThrow('did not respond within');
+	});
+
 	it('maps 503 to NotReadyError with Retry-After', async () => {
 		const fetchFn = vi.fn(
 			async () => new Response('', { status: 503, headers: { 'Retry-After': '7' } })

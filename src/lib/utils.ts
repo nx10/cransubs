@@ -1,6 +1,6 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import { formatDistanceToNow, format, parseISO } from 'date-fns';
+import { formatDistance, format, parseISO } from 'date-fns';
 
 export function cn(...inputs: ClassValue[]) {
 	return twMerge(clsx(inputs));
@@ -30,8 +30,12 @@ export function iso2locale(iso: string) {
 	return format(parseISO(iso), 'PPPPp');
 }
 
-export function iso2ago(iso: string) {
-	return formatDistanceToNow(parseISO(iso), { addSuffix: true });
+/**
+ * Relative time, e.g. "5 minutes ago". Pass `clock.now` in components so it stays current.
+ * Times slightly ahead of `now` (clock skew, or a tick that is up to 30 s old) read as "now".
+ */
+export function iso2ago(iso: string, now: number = Date.now()) {
+	return formatDistance(Math.min(parseISO(iso).getTime(), now), now, { addSuffix: true });
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {
@@ -54,6 +58,11 @@ export function formatSeconds(seconds: number): string {
 
 export interface TimeoutSignal {
 	signal: AbortSignal;
+	/**
+	 * True once the timeout fired. Check this rather than the abort reason: older Safari ignores
+	 * the reason passed to `abort()` and rejects with a plain `AbortError`.
+	 */
+	readonly timedOut: boolean;
 	/** Clear the timer and detach from the parent signal. Call once the request is done. */
 	dispose(): void;
 }
@@ -67,15 +76,19 @@ export interface TimeoutSignal {
  */
 export function timeoutSignal(ms: number, parent?: AbortSignal): TimeoutSignal {
 	const controller = new AbortController();
-	const timer = setTimeout(
-		() => controller.abort(new DOMException(`Timed out after ${ms} ms`, 'TimeoutError')),
-		ms
-	);
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort(new DOMException(`Timed out after ${ms} ms`, 'TimeoutError'));
+	}, ms);
 	const onParentAbort = () => controller.abort(parent?.reason);
 	if (parent?.aborted) onParentAbort();
 	else parent?.addEventListener('abort', onParentAbort, { once: true });
 	return {
 		signal: controller.signal,
+		get timedOut() {
+			return timedOut;
+		},
 		dispose() {
 			clearTimeout(timer);
 			parent?.removeEventListener('abort', onParentAbort);
