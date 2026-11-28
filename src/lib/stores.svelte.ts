@@ -1,5 +1,5 @@
 import { browser } from '$app/environment';
-import { getSnap, SubmissionRepo } from './server-data.js';
+import { getSnap, NotReadyError, SubmissionRepo } from './server-data.js';
 import type { SnapshotContainer } from './types.js';
 
 /** Never poll more often than this, whatever the server says. */
@@ -10,21 +10,54 @@ export const POLL_GRACE_MS = 5_000;
 export const DEFAULT_UPDATE_INTERVAL_S = 300;
 /** Upper bound for the retry delay after repeated errors. */
 export const MAX_ERROR_DELAY_MS = 10 * 60_000;
+/** Retry delay while the server is starting up, unless it sends `Retry-After` (clamped below). */
+export const NOT_READY_DEFAULT_DELAY_MS = 10_000;
+export const NOT_READY_MIN_DELAY_MS = 5_000;
+export const NOT_READY_MAX_DELAY_MS = 60_000;
+/** Without data, show "still starting" as an error only after this many not-ready replies in a row. */
+export const NOT_READY_ERROR_AFTER = 6;
+
+/** The server's capture interval in seconds, with a fallback for missing/nonsensical values. */
+export function effectiveUpdateInterval(update_interval: number | undefined): number {
+	return update_interval !== undefined && update_interval > 0
+		? update_interval
+		: DEFAULT_UPDATE_INTERVAL_S;
+}
+
+/** Longest delay between polls: one interval (plus grace). */
+function maxPollDelay(snap: SnapshotContainer): number {
+	return (
+		Math.max(effectiveUpdateInterval(snap.update_interval) * 1000, MIN_POLL_DELAY_MS) +
+		POLL_GRACE_MS
+	);
+}
 
 /** Delay until the next poll after a successful fetch. */
 export function successDelay(snap: SnapshotContainer, now: number): number {
-	const interval = snap.update_interval > 0 ? snap.update_interval : DEFAULT_UPDATE_INTERVAL_S;
-	const intervalMs = interval * 1000;
+	const intervalMs = effectiveUpdateInterval(snap.update_interval) * 1000;
 	const captured = Date.parse(snap.snapshot.capture_time);
 	// Without a usable capture time, fall back to one full interval.
 	const target = Number.isFinite(captured)
 		? captured + intervalMs + POLL_GRACE_MS - now
 		: intervalMs + POLL_GRACE_MS;
 	// Clamp: at least MIN_POLL_DELAY_MS, and never more than one interval (guards against clock skew).
-	return Math.min(
-		Math.max(target, MIN_POLL_DELAY_MS),
-		Math.max(intervalMs, MIN_POLL_DELAY_MS) + POLL_GRACE_MS
-	);
+	return Math.min(Math.max(target, MIN_POLL_DELAY_MS), maxPollDelay(snap));
+}
+
+/**
+ * Minimum delay after the `unchanged`-th poll in a row (1-based) that returned the snapshot we
+ * already had: 60 s, 120 s, ... up to one interval. Stops a skewed client clock (or a server that
+ * keeps serving old data) from polling at the 30 s floor forever. One quick follow-up after the
+ * server's stale-while-revalidate reply is expected; that is the first step.
+ */
+export function unchangedDelay(snap: SnapshotContainer, unchanged: number): number {
+	return Math.min(MIN_POLL_DELAY_MS * 2 ** Math.max(unchanged, 1), maxPollDelay(snap));
+}
+
+/** Retry delay while the server is starting up: `Retry-After` if given, clamped to 5-60 s. */
+export function notReadyDelay(retryAfterMs: number | null): number {
+	const ms = retryAfterMs ?? NOT_READY_DEFAULT_DELAY_MS;
+	return Math.min(Math.max(ms, NOT_READY_MIN_DELAY_MS), NOT_READY_MAX_DELAY_MS);
 }
 
 /** Exponential backoff after `failures` consecutive errors (1-based). */
@@ -47,8 +80,10 @@ export interface SnapshotStoreDeps {
  * - `repo` is `null` until the first successful fetch, then only ever replaced by newer good data.
  * - `error` is the error of the most recent fetch, or `null` if it succeeded.
  *   With `repo` set, an error means the shown data may be stale.
- * - Polls are aligned to the server's capture schedule, back off after errors,
- *   and pause while the page is hidden.
+ *   While the server is still starting up and there is no data yet, `error` stays `null` (the UI
+ *   keeps showing its loading state) for the first few retries.
+ * - Polls are aligned to the server's capture schedule, back off after errors and while the
+ *   server keeps returning the same snapshot, and pause while the page is hidden.
  */
 export class SnapshotStore {
 	repo = $state.raw<SubmissionRepo | null>(null);
@@ -61,6 +96,10 @@ export class SnapshotStore {
 	/** Timestamp (ms) at which the next fetch is due. */
 	#dueAt = 0;
 	#failures = 0;
+	/** Consecutive "server not ready" replies. */
+	#notReady = 0;
+	/** Consecutive successful polls that returned the snapshot already held. */
+	#unchanged = 0;
 
 	constructor(deps: SnapshotStoreDeps) {
 		this.#deps = deps;
@@ -95,15 +134,30 @@ export class SnapshotStore {
 		try {
 			const snap = await this.#deps.fetchSnapshot();
 			if (!this.#running) return;
-			this.repo = new SubmissionRepo(snap);
+			const unchanged = this.repo !== null && snap.snapshot.capture_time === this.repo.capture_time;
+			this.#unchanged = unchanged ? this.#unchanged + 1 : 0;
+			if (!unchanged) this.repo = new SubmissionRepo(snap);
 			this.error = null;
 			this.#failures = 0;
-			this.#dueAt = this.#deps.now() + successDelay(snap, this.#deps.now());
+			this.#notReady = 0;
+			const now = this.#deps.now();
+			let delay = successDelay(snap, now);
+			if (this.#unchanged > 0) delay = Math.max(delay, unchangedDelay(snap, this.#unchanged));
+			this.#dueAt = now + delay;
 		} catch (e) {
 			if (!this.#running) return;
-			this.error = e instanceof Error ? e : new Error(String(e));
-			this.#failures++;
-			this.#dueAt = this.#deps.now() + errorDelay(this.#failures);
+			const error = e instanceof Error ? e : new Error(String(e));
+			if (error instanceof NotReadyError) {
+				this.#notReady++;
+				// No data yet: keep the loading state for a while; it is not a real failure.
+				this.error = this.repo === null && this.#notReady < NOT_READY_ERROR_AFTER ? null : error;
+				this.#dueAt = this.#deps.now() + notReadyDelay(error.retryAfterMs);
+			} else {
+				this.error = error;
+				this.#notReady = 0;
+				this.#failures++;
+				this.#dueAt = this.#deps.now() + errorDelay(this.#failures);
+			}
 		} finally {
 			this.loading = false;
 		}
@@ -135,10 +189,11 @@ export class SnapshotStore {
 		if (!this.#running) return;
 		if (this.#hidden()) {
 			this.#clearTimer();
-		} else if (this.error !== null || this.#deps.now() >= this.#dueAt) {
-			// Stale data, or the last attempt failed: refresh right away.
+		} else if (this.#deps.now() >= this.#dueAt) {
+			// A poll (or retry) came due while hidden: refresh right away.
 			void this.refresh();
 		} else {
+			// Not due yet, also after errors: keep the backoff.
 			this.#schedule();
 		}
 	};

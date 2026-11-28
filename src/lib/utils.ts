@@ -42,3 +42,48 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 		return false;
 	}
 }
+
+/** Format a duration in seconds for display, e.g. `0.4 s`, `21 s`, `5 min`, `2.5 min`. */
+export function formatSeconds(seconds: number): string {
+	if (!Number.isFinite(seconds) || seconds < 0) return '?';
+	if (seconds < 10) return `${Math.round(seconds * 10) / 10} s`;
+	if (seconds < 60) return `${Math.round(seconds)} s`;
+	const min = Math.round((seconds / 60) * 10) / 10;
+	return `${min} min`;
+}
+
+export interface TimeoutSignal {
+	signal: AbortSignal;
+	/** Clear the timer and detach from the parent signal. Call once the request is done. */
+	dispose(): void;
+}
+
+/**
+ * An AbortSignal that aborts after `ms` (reason: a `TimeoutError` DOMException) or when `parent`
+ * aborts (reason: the parent's reason).
+ *
+ * Implemented with a plain AbortController + setTimeout rather than `AbortSignal.timeout` /
+ * `AbortSignal.any`, which are missing in older Safari/iOS (< 16 / < 17.4).
+ */
+export function timeoutSignal(ms: number, parent?: AbortSignal): TimeoutSignal {
+	const controller = new AbortController();
+	const timer = setTimeout(
+		() => controller.abort(new DOMException(`Timed out after ${ms} ms`, 'TimeoutError')),
+		ms
+	);
+	const onParentAbort = () => controller.abort(parent?.reason);
+	if (parent?.aborted) onParentAbort();
+	else parent?.addEventListener('abort', onParentAbort, { once: true });
+	return {
+		signal: controller.signal,
+		dispose() {
+			clearTimeout(timer);
+			parent?.removeEventListener('abort', onParentAbort);
+		}
+	};
+}
+
+/** True if `e` is the abort reason produced by {@link timeoutSignal} (or `AbortSignal.timeout`). */
+export function isTimeoutError(e: unknown): boolean {
+	return e instanceof DOMException && e.name === 'TimeoutError';
+}

@@ -3,8 +3,11 @@
 	import { useLocationHash } from '$lib/hash.svelte.js';
 	import { iso2ago, humanReadableMemoryUnits, copyToClipboard } from '$lib/utils.js';
 	import { SITE_URL, parse_pkg_hash, pkg_hash_full, pkg_hash_name } from '$lib/server-data.js';
+	import { cranLink, kindBadge } from '$lib/kind.js';
 	import { snapshots } from '$lib/stores.svelte.js';
+	import KindBadge from '$lib/components/kind-badge.svelte';
 	import LoadError from '$lib/components/load-error.svelte';
+	import PretestLinks from '$lib/components/pretest-links.svelte';
 	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
 	import { Button } from '$lib/components/ui/button/index.js';
@@ -19,6 +22,17 @@
 	let pkgRef = $derived(parse_pkg_hash(hash.current));
 
 	let pkg = $derived(snapshots.repo?.find_pkg(pkgRef.name, pkgRef.file_time));
+
+	let kind = $derived(pkg ? kindBadge(pkg[0], true) : null);
+	let cran = $derived(pkg ? cranLink(pkg[0]) : null);
+
+	/** Other versions of this package in the queue (resubmissions), newest first. */
+	let otherVersions = $derived.by(() => {
+		if (!pkg || !snapshots.repo) return [];
+		const shown = pkg[0].pkg_version;
+		const versions = snapshots.repo.find_all(pkg[0].pkg_name).map(([sub]) => sub.pkg_version);
+		return [...new Set(versions)].filter((v) => v !== shown);
+	});
 
 	/** Shown in the (read-only) tracking URL inputs; the copied value keeps the scheme. */
 	const siteLabel = SITE_URL.replace(/^https?:\/\//, '');
@@ -80,6 +94,9 @@
 			<span class="text-muted-foreground text-xl font-medium sm:text-2xl">
 				v{pkg[0].pkg_version}
 			</span>
+			{#if kind}
+				<KindBadge {kind} focusable class="self-center" />
+			{/if}
 		</div>
 
 		<!-- Info grid -->
@@ -186,24 +203,30 @@
 			</div>
 		</div>
 
-		<!-- External links -->
-		<div class="flex flex-wrap gap-x-4 gap-y-1 pt-1">
-			{#if pkg[0].folder !== 'newbies'}
+		<!-- External links (pretest links are looked up lazily; hidden if unavailable) -->
+		<div class="space-y-1 pt-1">
+			<div class="flex flex-wrap gap-x-4 gap-y-1">
+				{#if cran}
+					<a
+						href={cran.href}
+						class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-sm underline transition-colors"
+					>
+						{cran.label}
+						<ExternalLink class="size-3" />
+					</a>
+				{/if}
 				<a
-					href={'https://CRAN.R-project.org/package=' + pkg[0].pkg_name}
+					href={'https://cran.r-project.org/incoming/' + pkg[0].folder}
 					class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-sm underline transition-colors"
 				>
-					CRAN (previous version)
+					CRAN incoming
 					<ExternalLink class="size-3" />
 				</a>
-			{/if}
-			<a
-				href={'https://cran.r-project.org/incoming/' + pkg[0].folder}
-				class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-sm underline transition-colors"
-			>
-				CRAN incoming
-				<ExternalLink class="size-3" />
-			</a>
+				<PretestLinks pkg={pkg[0].pkg_name} version={pkg[0].pkg_version} />
+			</div>
+			{#each otherVersions as version (version)}
+				<PretestLinks pkg={pkg[0].pkg_name} {version} showVersion />
+			{/each}
 		</div>
 
 		<!-- Last updated -->

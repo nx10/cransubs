@@ -76,6 +76,14 @@
 				<li>
 					<a
 						class="hover:text-foreground underline"
+						href="https://win-builder.r-project.org/incoming_pretest/"
+					>
+						CRAN incoming pretest results (win-builder)
+					</a>
+				</li>
+				<li>
+					<a
+						class="hover:text-foreground underline"
 						href="https://cran.r-project.org/web/packages/foghorn/index.html"
 					>
 						foghorn (R package)

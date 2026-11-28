@@ -1,7 +1,9 @@
 import { compareAsc, parseISO } from 'date-fns';
+import { iso2ago, isTimeoutError, timeoutSignal } from './utils.js';
 import type {
 	CranQueue,
 	CranQueueInfo,
+	LatestPublication,
 	Submission,
 	SnapshotContainer,
 	SummaryStats
@@ -135,35 +137,89 @@ export function find_queue(folder: string) {
 	return CRAN_QUEUES[find_key(folder)];
 }
 
+/**
+ * The server is up but has no snapshot yet (HTTP 503 after a cold start, or an empty placeholder).
+ * Not a real failure: retry soon.
+ */
+export class NotReadyError extends Error {
+	/** Server-suggested retry delay (`Retry-After`) in ms, if it sent a usable one. */
+	retryAfterMs: number | null;
+	constructor(message: string, retryAfterMs: number | null = null) {
+		super(message);
+		this.name = 'NotReadyError';
+		this.retryAfterMs = retryAfterMs;
+	}
+}
+
+/** Parse a `Retry-After` header (delay in seconds, or an HTTP date) into ms. */
+export function parseRetryAfter(value: string | null, now: number = Date.now()): number | null {
+	if (!value) return null;
+	const trimmed = value.trim();
+	if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+	const date = Date.parse(trimmed);
+	return Number.isFinite(date) ? Math.max(date - now, 0) : null;
+}
+
+/** A snapshot the server sends before its first capture: no submissions, zero capture duration. */
+export function isPlaceholderSnapshot(snap: SnapshotContainer): boolean {
+	return snap.snapshot.submissions.length === 0 && !snap.snapshot.capture_duration;
+}
+
+const NOT_READY_MESSAGE = 'The server is still starting up.';
+
+/** Map a fetch / body-read failure to a user-facing error. */
+function networkError(e: unknown, timeoutMs: number): Error {
+	if (isTimeoutError(e)) {
+		return new Error(`The server did not respond within ${Math.round(timeoutMs / 1000)} s.`, {
+			cause: e
+		});
+	}
+	if (e instanceof SyntaxError) {
+		return new Error('The server returned an unexpected response.', { cause: e });
+	}
+	return new Error(`Could not reach the server (${e instanceof Error ? e.message : e}).`, {
+		cause: e
+	});
+}
+
 export async function getSnap(
 	fetchFn: typeof fetch = fetch,
 	timeoutMs: number = FETCH_TIMEOUT_MS
 ): Promise<SnapshotContainer> {
-	let response: Response;
+	const timeout = timeoutSignal(timeoutMs);
 	try {
-		response = await fetchFn(`${API_BASE_URL}/snap`, {
-			signal: AbortSignal.timeout(timeoutMs)
-		});
-	} catch (e) {
-		if (e instanceof DOMException && e.name === 'TimeoutError') {
-			throw new Error(`The server did not respond within ${Math.round(timeoutMs / 1000)} s.`, {
-				cause: e
-			});
+		let response: Response;
+		try {
+			response = await fetchFn(`${API_BASE_URL}/snap`, { signal: timeout.signal });
+		} catch (e) {
+			throw networkError(e, timeoutMs);
 		}
-		throw new Error(`Could not reach the server (${e instanceof Error ? e.message : e}).`, {
-			cause: e
-		});
+		if (response.status === 503) {
+			throw new NotReadyError(
+				NOT_READY_MESSAGE,
+				parseRetryAfter(response.headers.get('Retry-After'))
+			);
+		}
+		if (!response.ok) {
+			throw new Error(
+				`The server responded with HTTP ${response.status}${response.statusText ? ' ' + response.statusText : ''}.`
+			);
+		}
+		let data: SnapshotContainer;
+		try {
+			// The timeout also covers reading the body.
+			data = (await response.json()) as SnapshotContainer;
+		} catch (e) {
+			throw networkError(e, timeoutMs);
+		}
+		if (!data?.snapshot || !Array.isArray(data.snapshot.submissions)) {
+			throw new Error('The server returned an unexpected response.');
+		}
+		if (isPlaceholderSnapshot(data)) throw new NotReadyError(NOT_READY_MESSAGE);
+		return data;
+	} finally {
+		timeout.dispose();
 	}
-	if (!response.ok) {
-		throw new Error(
-			`The server responded with HTTP ${response.status}${response.statusText ? ' ' + response.statusText : ''}.`
-		);
-	}
-	const data = (await response.json()) as SnapshotContainer;
-	if (!data?.snapshot || !Array.isArray(data.snapshot.submissions)) {
-		throw new Error('The server returned an unexpected response.');
-	}
-	return data;
 }
 
 export class SubmissionRepo {
@@ -171,12 +227,15 @@ export class SubmissionRepo {
 	public update_interval: number = 0;
 	public capture_duration: number = 0;
 	public capture_time: string = '';
+	/** Most recent CRAN publication, or `null` if the server did not send (valid) data. */
+	public latest_publication: LatestPublication | null = null;
 
 	constructor(snapContainer?: SnapshotContainer, subRepo?: SubmissionRepo) {
 		if (snapContainer) {
 			this.update_interval = snapContainer.update_interval;
 			this.capture_duration = snapContainer.snapshot.capture_duration;
 			this.capture_time = snapContainer.snapshot.capture_time;
+			this.latest_publication = validLatestPublication(snapContainer.snapshot.latest_publication);
 
 			const dict: { [folder: string]: Submission[] } = {};
 			snapContainer.snapshot.submissions.forEach((sub) => {
@@ -197,6 +256,7 @@ export class SubmissionRepo {
 			this.update_interval = subRepo.update_interval;
 			this.capture_duration = subRepo.capture_duration;
 			this.capture_time = subRepo.capture_time;
+			this.latest_publication = subRepo.latest_publication;
 		}
 	}
 
@@ -216,19 +276,7 @@ export class SubmissionRepo {
 
 	public find_pkg(name: string, file_time?: string): [Submission, CranQueue] | undefined {
 		if (file_time === undefined) {
-			const pot_subs: [Submission, CranQueue][] = [];
-			for (const qu of this.queues) {
-				for (const sub of qu.queue) {
-					if (sub.pkg_name === name) {
-						pot_subs.push([sub, qu]);
-					}
-				}
-			}
-			return pot_subs
-				.sort((sub_a, sub_b) => {
-					return compareAsc(parseISO(sub_b[0].file_time), parseISO(sub_a[0].file_time));
-				})
-				.at(0);
+			return this.find_all(name).at(0);
 		} else {
 			for (const qu of this.queues) {
 				for (const sub of qu.queue) {
@@ -239,6 +287,17 @@ export class SubmissionRepo {
 			}
 		}
 		return undefined;
+	}
+
+	/** All submissions with this package name, newest first. */
+	public find_all(name: string): [Submission, CranQueue][] {
+		const found: [Submission, CranQueue][] = [];
+		for (const qu of this.queues) {
+			for (const sub of qu.queue) {
+				if (sub.pkg_name === name) found.push([sub, qu]);
+			}
+		}
+		return found.sort((a, b) => compareAsc(parseISO(b[0].file_time), parseISO(a[0].file_time)));
 	}
 
 	public get total_packages(): number {
@@ -277,6 +336,29 @@ export class SubmissionRepo {
 			.filter((qu) => qu.queue.length > 0);
 		return re;
 	}
+}
+
+/** `latest_publication` if it is usable (all fields present, parseable time), else `null`. */
+export function validLatestPublication(lp: unknown): LatestPublication | null {
+	if (!lp || typeof lp !== 'object') return null;
+	const { time, pkg_name, pkg_version } = lp as Partial<LatestPublication>;
+	if (typeof time !== 'string' || !Number.isFinite(Date.parse(time))) return null;
+	if (typeof pkg_name !== 'string' || !pkg_name) return null;
+	return { time, pkg_name, pkg_version: typeof pkg_version === 'string' ? pkg_version : '' };
+}
+
+/** Display data for the "latest CRAN publication" tile, or `null` to hide the tile. */
+export function latestPublicationTile(
+	lp: unknown
+): (LatestPublication & { ago: string; href: string }) | null {
+	const valid = validLatestPublication(lp);
+	if (!valid) return null;
+	return { ...valid, ago: iso2ago(valid.time), href: cran_pkg_url(valid.pkg_name) };
+}
+
+/** CRAN package page. For archived packages, CRAN shows the archival notice there. */
+export function cran_pkg_url(pkg_name: string) {
+	return 'https://CRAN.R-project.org/package=' + encodeURIComponent(pkg_name);
 }
 
 /** Hash fragment identifying one specific submission (name + file time). */

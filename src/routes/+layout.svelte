@@ -4,8 +4,8 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { toggleTheme, getIsDark } from '$lib/theme.svelte.js';
-	import { snapshots } from '$lib/stores.svelte.js';
-	import { iso2ago } from '$lib/utils.js';
+	import { effectiveUpdateInterval, snapshots } from '$lib/stores.svelte.js';
+	import { formatSeconds, iso2ago } from '$lib/utils.js';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Toaster } from '$lib/components/ui/sonner/index.js';
 	import { TooltipProvider } from '$lib/components/ui/tooltip/index.js';
@@ -96,8 +96,8 @@
 				{#if snapshots.repo}
 					{@const repo = snapshots.repo}
 					<span>
-						Updated {iso2ago(repo.capture_time)} in {repo.capture_duration / 1000}s. Refreshes every
-						{repo.update_interval / 60} min.
+						Updated {iso2ago(repo.capture_time)} in {formatSeconds(repo.capture_duration / 1000)}.
+						Refreshes every {formatSeconds(effectiveUpdateInterval(repo.update_interval))}.
 					</span>
 				{/if}
 
