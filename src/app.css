@@ -130,6 +130,14 @@
 	.animate-slide-down {
 		animation: slide-down 0.2s ease-out both;
 	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.animate-fade-in,
+		.animate-fade-in-up,
+		.animate-slide-down {
+			animation: none;
+		}
+	}
 }
 
 @keyframes fade-in {
