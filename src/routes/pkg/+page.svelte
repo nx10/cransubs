@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { format, parseISO } from 'date-fns';
 	import { useLocationHash } from '#lib/hash.svelte.js';
@@ -11,13 +11,23 @@
 		cn
 	} from '#lib/utils.js';
 	import { clock } from '#lib/clock.svelte.js';
-	import { SITE_URL, parse_pkg_hash, pkg_hash_full, pkg_hash_name } from '#lib/server-data.js';
-	import { cranLink, kindBadge } from '#lib/kind.js';
+	import {
+		CRAN_QUEUES,
+		SITE_URL,
+		parse_pkg_hash,
+		pkg_hash_full,
+		pkg_hash_name
+	} from '#lib/server-data.js';
+	import { cranLink, kindBadge, submissionKind } from '#lib/kind.js';
+	import { folderInfo } from '#lib/progress.js';
 	import { snapshots } from '#lib/stores.svelte.js';
 	import KindBadge from '#lib/components/kind-badge.svelte';
 	import LoadError from '#lib/components/load-error.svelte';
 	import PretestLinks from '#lib/components/pretest-links.svelte';
-	import SubmissionProgress from '#lib/components/submission-progress.svelte';
+	import SubmissionProgress, {
+		PROGRESS_VARIANTS,
+		type ProgressVariant
+	} from '#lib/components/progress/submission-progress.svelte';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { Button, buttonVariants } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
@@ -39,6 +49,16 @@
 
 	let kind = $derived(pkg ? kindBadge(pkg[0], true) : null);
 	let cran = $derived(pkg ? cranLink(pkg[0]) : null);
+	let place = $derived(pkg ? folderInfo(pkg[0].folder) : null);
+
+	// TEMPORARY, remove before merging: `?progress=a|b|c|d` picks the timeline variant to compare.
+	let progressVariant: ProgressVariant = $state('a');
+	onMount(() => {
+		const v = new URLSearchParams(location.search).get('progress');
+		if (v && (PROGRESS_VARIANTS as readonly string[]).includes(v)) {
+			progressVariant = v as ProgressVariant;
+		}
+	});
 
 	/** Newest submission of each other version of this package in the queue (resubmissions). */
 	let otherVersions = $derived(pkg && snapshots.repo ? snapshots.repo.other_versions(pkg[0]) : []);
@@ -246,7 +266,11 @@
 		<section aria-labelledby="status-heading" class="rounded-lg border">
 			<h2 id="status-heading" class="sr-only">Queue status</h2>
 			<div class="border-b px-4 py-5 sm:px-5">
-				<SubmissionProgress folder={sub.folder} />
+				<SubmissionProgress
+					folder={sub.folder}
+					kind={submissionKind(sub)}
+					variant={progressVariant}
+				/>
 			</div>
 			<dl
 				class="grid grid-cols-2 gap-x-6 gap-y-5 p-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] sm:p-5"
@@ -254,9 +278,9 @@
 				<div class="col-span-2 sm:col-span-1">
 					<dt class={labelClass}>Status</dt>
 					<dd class="mt-1">
-						<span class="block text-2xl font-semibold tracking-tight">{queue.info.name}</span>
+						<span class="block text-2xl font-semibold tracking-tight">{place?.name}</span>
 						<span class="text-muted-foreground mt-0.5 block text-sm">
-							{queue.info.description}
+							{place?.description}
 						</span>
 					</dd>
 				</div>
@@ -304,7 +328,7 @@
 						)}
 						aria-hidden="true"
 					/>
-					About the {queue.info.name} queue
+					About {queue.info === CRAN_QUEUES.other ? 'this folder' : `the ${queue.info.name} queue`}
 				</button>
 				<div
 					id="queue-info"
