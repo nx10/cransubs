@@ -110,6 +110,34 @@ describe('SubmissionRepo', () => {
 		]);
 		expect(repo.find_all('nope')).toEqual([]);
 	});
+
+	it('lists the newest submission of each other version, newest first', () => {
+		const v = (pkg_version: string, folder: string, file_time: string) => ({
+			...sub('pkg', folder, file_time),
+			pkg_version
+		});
+		const versions = new SubmissionRepo({
+			...snap,
+			snapshot: {
+				...snap.snapshot,
+				submissions: [
+					v('1.0', 'archive', '2026-01-01T10:00:00Z'),
+					v('1.1', 'archive', '2026-01-02T10:00:00Z'),
+					v('1.1', 'pretest', '2026-01-03T10:00:00Z'),
+					v('1.2', 'waiting', '2026-01-04T10:00:00Z'),
+					v('1.2', 'archive', '2026-01-05T10:00:00Z')
+				]
+			}
+		});
+		const shown = versions.find_pkg('pkg', '2026-01-04T10:00:00Z')![0];
+		expect(
+			versions.other_versions(shown).map(([s, q]) => [s.pkg_version, s.file_time, q.info.name])
+		).toEqual([
+			['1.1', '2026-01-03T10:00:00Z', 'Pretest'],
+			['1.0', '2026-01-01T10:00:00Z', 'Archive']
+		]);
+		expect(versions.other_versions({ pkg_name: 'nope', pkg_version: '1' })).toEqual([]);
+	});
 });
 
 describe('getSnap', () => {

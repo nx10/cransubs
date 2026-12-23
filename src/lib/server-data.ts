@@ -300,6 +300,21 @@ export class SubmissionRepo {
 		return found.sort((a, b) => compareAsc(parseISO(b[0].file_time), parseISO(a[0].file_time)));
 	}
 
+	/**
+	 * Other versions of `sub`'s package in the queue: the newest submission of each version other
+	 * than `sub.pkg_version`, newest first.
+	 */
+	public other_versions(
+		sub: Pick<Submission, 'pkg_name' | 'pkg_version'>
+	): [Submission, CranQueue][] {
+		const seen = new Set([sub.pkg_version]);
+		return this.find_all(sub.pkg_name).filter(([s]) => {
+			if (seen.has(s.pkg_version)) return false;
+			seen.add(s.pkg_version);
+			return true;
+		});
+	}
+
 	public get total_packages(): number {
 		return this.queues.reduce((sum, q) => sum + q.queue.length, 0);
 	}
