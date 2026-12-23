@@ -101,10 +101,10 @@ describe.each(['new', 'unarchival'] as const)('submissionStations, %s', (kind) =
 	it('infers only Pretest when archived', () => {
 		expect(line('archive', kind)).toEqual([
 			'Pretest:passed',
-			'Newbies:maybe',
-			'Recheck:maybe',
-			'Pending:maybe',
-			'Waiting:maybe',
+			'Newbies:unknown',
+			'Recheck:unknown',
+			'Pending:unknown',
+			'Waiting:unknown',
 			'Publish:not-reached',
 			'Archive:stopped:Not accepted'
 		]);
@@ -118,12 +118,16 @@ describe('submissionStations, update', () => {
 		expect(line('inspect', 'update').slice(0, 2)).toEqual(['Pretest:passed', 'Inspect:current']);
 	});
 
-	it.each(['LH', 'special', 'recheck', 'pending', 'waiting', 'publish', 'archive'])(
+	it.each(['LH', 'special', 'recheck', 'pending', 'waiting', 'publish'])(
 		'never infers Inspect as passed (%s)',
 		(folder) => {
 			expect(line(folder, 'update').slice(0, 2)).toEqual(['Pretest:passed', 'Inspect:maybe']);
 		}
 	);
+
+	it('knows nothing about Inspect once archived', () => {
+		expect(line('archive', 'update').slice(0, 2)).toEqual(['Pretest:passed', 'Inspect:unknown']);
+	});
 
 	it('shows a team member folder', () => {
 		expect(line('UL', 'update')).toEqual([
@@ -158,6 +162,8 @@ describe('submissionStations, any kind', () => {
 		const stations = submissionStations('archive', kind);
 		expect(stations.at(-1)).toMatchObject({ id: 'archive', branch: true, state: 'stopped' });
 		expect(stations.at(-2)).toMatchObject({ id: 'publish', state: 'not-reached' });
+		expect(stations[0].state).toBe('passed');
+		for (const s of stations.slice(1, -2)) expect(s.state).toBe('unknown');
 	});
 
 	it.each(KINDS)('shows other folders only while the package is there (%s)', (kind) => {
@@ -177,7 +183,7 @@ describe('submissionStations, any kind', () => {
 	it.each(KINDS)('never infers Recheck or Pending as passed (%s)', (kind) => {
 		for (const folder of ['waiting', 'publish', 'archive']) {
 			for (const s of submissionStations(folder, kind)) {
-				if (s.id === 'recheck' || s.id === 'pending') expect(s.state).toBe('maybe');
+				if (s.id === 'recheck' || s.id === 'pending') expect(s.state).not.toBe('passed');
 			}
 		}
 	});

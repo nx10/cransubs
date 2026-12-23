@@ -18,7 +18,8 @@ import type { SubmissionKind } from './types.js';
  * - Unknown kind: a neutral "Newbies or Inspect" station, nothing inferred (`maybe` once past).
  * - Recheck and Pending are optional: never inferred as `passed`. Waiting needs the maintainer.
  * - Archive can follow any station, including Pretest (automatic rejection), so an archived
- *   package infers nothing beyond Pretest; Publish is then `not-reached`.
+ *   package infers nothing beyond Pretest: the stations in between are `unknown` and Publish is
+ *   `not-reached`.
  * - If the package is in the other manual queue than its kind suggests (a new package in
  *   Inspect), the real folder wins.
  *
@@ -34,10 +35,11 @@ import type { SubmissionKind } from './types.js';
  * - `attention`: here, and the maintainer needs to act (Waiting).
  * - `stopped`: here, and it ends here (Archive).
  * - `upcoming`: ahead.
+ * - `unknown`: behind an archived package, which may have left the line before it.
  * - `not-reached`: will not be reached (Publish, after Archive).
  */
 export type StationState =
-	'passed' | 'maybe' | 'current' | 'attention' | 'stopped' | 'upcoming' | 'not-reached';
+	'passed' | 'maybe' | 'current' | 'attention' | 'stopped' | 'upcoming' | 'unknown' | 'not-reached';
 
 export const ACTIVE_STATES: readonly StationState[] = ['current', 'attention', 'stopped'];
 
@@ -49,31 +51,9 @@ export const STATE_TEXT: Record<StationState, string> = {
 	attention: 'current station, the maintainer needs to act',
 	stopped: 'ended here',
 	upcoming: 'ahead',
+	unknown: 'not known whether it went through here',
 	'not-reached': 'not reached'
 };
-
-/** A short visible status word, as in a parcel tracker. `next`: the first upcoming station. */
-export function statusWord(station: Station, next = false): string {
-	switch (station.state) {
-		case 'passed':
-			return 'Done';
-		case 'maybe':
-			// A mandatory station is only `maybe` after Archive, which can follow Pretest directly.
-			return station.optional ? 'Possibly skipped' : 'Maybe reached';
-		case 'current':
-			return station.id === 'publish' ? 'Here now, almost there' : 'Here now';
-		case 'attention':
-			return 'Action needed';
-		case 'stopped':
-			return 'Ended here';
-		case 'not-reached':
-			return 'Not reached';
-		case 'upcoming':
-			if (station.id === 'publish') return 'Goal';
-			if (next) return station.optional ? 'Next, if needed' : 'Next';
-			return station.optional ? 'If needed' : 'Ahead';
-	}
-}
 
 export interface Station {
 	/**
@@ -192,6 +172,8 @@ export function submissionStations(folder: string, kind: SubmissionKind | null =
 			state = 'upcoming';
 		} else if (key === 'archive' && d.id === 'publish') {
 			state = 'not-reached';
+		} else if (key === 'archive' && !d.inferred) {
+			state = 'unknown';
 		} else {
 			state = d.inferred ? 'passed' : 'maybe';
 		}

@@ -6,7 +6,8 @@
 
 	/**
 	 * A station marker in a 24px box. Shape carries the meaning: check (passed), dashed ring
-	 * (optional), ring with a dot (here), cross (ended). Decorative: the list text says the state.
+	 * (optional), ring with a dot (here), cross (ended), plain ring (ahead or unknown).
+	 * Decorative: the list text says the state.
 	 */
 	let { station, class: className = '' }: { station: Station; class?: string } = $props();
 </script>
@@ -57,7 +58,7 @@
 				station.state === 'not-reached'
 					? 'border-muted-foreground/25'
 					: 'border-muted-foreground/40',
-				station.optional && 'border-dashed'
+				station.state === 'upcoming' && station.optional && 'border-dashed'
 			)}
 		></span>
 	{/if}
