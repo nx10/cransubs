@@ -36,7 +36,7 @@
 			<nav class="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
 				<a
 					href={resolve('/')}
-					class="text-foreground text-lg font-semibold tracking-tight transition-colors hover:opacity-80"
+					class="text-foreground text-lg font-semibold tracking-tight whitespace-nowrap transition-colors hover:opacity-80"
 				>
 					CRAN Submissions
 				</a>
@@ -52,17 +52,21 @@
 							disabled={snapshots.loading}
 						>
 							<TriangleAlert class="size-3" aria-hidden="true" />
-							<span class="hidden sm:inline">Refresh failed · data may be stale</span>
+							<span class="hidden sm:inline">Refresh failed, data may be stale</span>
 							<span class="sm:hidden">Stale</span>
 						</button>
 					{/if}
 
 					{#if snapshots.repo}
 						<div
-							class="bg-muted text-muted-foreground mr-2 flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
+							class="bg-muted text-muted-foreground mr-2 flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors"
 						>
-							<Package class="size-3" />
-							{snapshots.repo.total_packages} packages
+							<Package class="size-3" aria-hidden="true" />
+							<span>
+								{snapshots.repo.total_packages}<span class="sr-only sm:not-sr-only">
+									&nbsp;packages
+								</span>
+							</span>
 						</div>
 					{/if}
 

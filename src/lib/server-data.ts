@@ -138,6 +138,14 @@ export function find_queue(folder: string) {
 }
 
 /**
+ * The submissions in `folder` itself, oldest first. Unknown folders (reviewer initials,
+ * `toomany`) share the merged "Other" queue; this splits them back out.
+ */
+export function folderQueue(queue: CranQueue, folder: string): Submission[] {
+	return queue.queue.filter((s) => s.folder === folder);
+}
+
+/**
  * The server is up but has no snapshot yet (HTTP 503 after a cold start, or an empty placeholder).
  * Not a real failure: retry soon.
  */
@@ -298,6 +306,21 @@ export class SubmissionRepo {
 			}
 		}
 		return found.sort((a, b) => compareAsc(parseISO(b[0].file_time), parseISO(a[0].file_time)));
+	}
+
+	/**
+	 * Other versions of `sub`'s package in the queue: the newest submission of each version other
+	 * than `sub.pkg_version`, newest first.
+	 */
+	public other_versions(
+		sub: Pick<Submission, 'pkg_name' | 'pkg_version'>
+	): [Submission, CranQueue][] {
+		const seen = new Set([sub.pkg_version]);
+		return this.find_all(sub.pkg_name).filter(([s]) => {
+			if (seen.has(s.pkg_version)) return false;
+			seen.add(s.pkg_version);
+			return true;
+		});
 	}
 
 	public get total_packages(): number {
