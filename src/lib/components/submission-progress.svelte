@@ -37,7 +37,7 @@
 		Math.max(
 			0,
 			archive
-				? main.findLastIndex((s) => s.state === 'passed')
+				? main.findLastIndex((s) => s.state === 'passed' || s.state === 'visited')
 				: main.findIndex((s) => ACTIVE_STATES.includes(s.state))
 		)
 	);
@@ -48,12 +48,13 @@
 		if (!s) return null;
 		if (s.id === 'newbies') return { label: CRAN_QUEUES.inspect.name, why: 'for updates' };
 		if (s.id === 'inspect') return { label: CRAN_QUEUES.newbies.name, why: 'for new packages' };
-		const other = s.options?.find((o) => !o.current && s.options?.some((p) => p.current));
-		return { label: other?.label ?? CRAN_QUEUES.inspect.name, why: 'kind unknown' };
+		// Kind unknown: lane 0 is "Newbies or Inspect", or the one the package is in now.
+		const other = s.options?.some((o) => o.current) && s.options.find((o) => !o.current);
+		return other ? { label: other.label, why: 'kind unknown' } : null;
 	});
-	/** Kind unknown: lane 0 shows the current alternative, or Newbies. */
+	/** Kind unknown: the alternative the package is in now, if any, else "Newbies or Inspect". */
 	function stationLabel(s: Station) {
-		return s.options ? (s.options.find((o) => o.current)?.label ?? s.options[0].label) : s.label;
+		return s.options?.find((o) => o.current)?.label ?? s.label;
 	}
 
 	/** Horizontal layout (md+): label band, then lanes for the main line, the fork and Archive. */
@@ -71,16 +72,19 @@
 	const x = (i: number) => ((i + 0.5) / main.length) * width;
 	const vy = (i: number) => i * R + R / 2;
 
-	type Tone = 'reached' | 'maybe' | 'ahead' | 'off' | 'stopped';
-	function tone(state: StationState): Tone {
-		if (state === 'passed' || state === 'current' || state === 'attention') return 'reached';
-		if (state === 'maybe') return 'maybe';
-		if (state === 'stopped') return 'stopped';
-		return state === 'not-reached' ? 'off' : 'ahead';
+	type Tone = 'reached' | 'maybe' | 'unknown' | 'ahead' | 'off' | 'stopped';
+	const REACHED: StationState[] = ['passed', 'visited', 'current', 'attention'];
+	/** A segment is solid only between two stations the package certainly went through. */
+	function tone(from: StationState, to: StationState): Tone {
+		if (to === 'not-reached') return 'off';
+		if (from === 'maybe' || to === 'maybe') return 'maybe';
+		if (from === 'unknown' || to === 'unknown') return 'unknown';
+		return REACHED.includes(to) ? 'reached' : 'ahead';
 	}
 	const STROKE: Record<Tone, string> = {
 		reached: 'stroke-foreground/70',
 		maybe: 'stroke-muted-foreground/60 [stroke-dasharray:6_5]',
+		unknown: 'stroke-border [stroke-dasharray:6_5]',
 		ahead: 'stroke-border',
 		off: 'stroke-muted-foreground/30 [stroke-dasharray:1_6] [stroke-width:2]',
 		stopped: 'stroke-rose-500 dark:stroke-rose-400'
@@ -114,7 +118,10 @@
 		const segs: Seg[] = [];
 		const last = main.length - 1;
 		for (let i = 0; i < last; i++) {
-			segs.push({ d: `M${x(i)},${L0} L${x(i + 1)},${L0}`, tone: tone(main[i + 1].state) });
+			segs.push({
+				d: `M${x(i)},${L0} L${x(i + 1)},${L0}`,
+				tone: tone(main[i].state, main[i + 1].state)
+			});
 		}
 		if (fork > 0 && fork < last) {
 			segs.push({ d: sh(x(fork - 1), L0, x(fork), L1), tone: altTone });
@@ -135,7 +142,10 @@
 		const segs: Seg[] = [];
 		const last = main.length - 1;
 		for (let i = 0; i < last; i++) {
-			segs.push({ d: `M${X0},${vy(i)} L${X0},${vy(i + 1)}`, tone: tone(main[i + 1].state) });
+			segs.push({
+				d: `M${X0},${vy(i)} L${X0},${vy(i + 1)}`,
+				tone: tone(main[i].state, main[i + 1].state)
+			});
 		}
 		if (fork > 0 && fork < last) {
 			segs.push({ d: sv(X0, vy(fork - 1), X1, vy(fork)), tone: altTone });
@@ -150,14 +160,14 @@
 	});
 
 	/** Draw the lines that matter last, on top. */
-	const ORDER: Tone[] = ['off', 'ahead', 'maybe', 'reached', 'stopped'];
+	const ORDER: Tone[] = ['off', 'ahead', 'unknown', 'maybe', 'reached', 'stopped'];
 	const sorted = (segs: Seg[]) =>
 		segs.toSorted((a, b) => ORDER.indexOf(a.tone) - ORDER.indexOf(b.tone));
 
 	const labelTone = (s: Station) =>
 		ACTIVE_STATES.includes(s.state)
 			? 'text-foreground font-semibold'
-			: s.state === 'passed' || s.state === 'maybe'
+			: s.state === 'passed' || s.state === 'visited' || s.state === 'maybe'
 				? 'text-foreground/80'
 				: 'text-muted-foreground';
 	const noteTone = (s: Station) =>
@@ -265,27 +275,29 @@
 						{#if station.note}
 							<span class={cn('text-xs leading-snug', noteTone(station))}>{station.note}</span>
 						{:else if i === fork && alt}
-							<span class="text-muted-foreground text-xs md:hidden" aria-hidden="true">
+							<span class="text-muted-foreground text-xs md:hidden">
 								or {alt.label}, {alt.why}
 							</span>
 						{/if}
 						<span class="sr-only">({STATE_TEXT[station.state]})</span>
 					</div>
 
-					{#if i === fork && alt}
-						<!-- The branch not taken. -->
-						<span aria-hidden="true">
-							<span
-								class="absolute top-3.5 left-7 flex size-6 items-center justify-center md:top-20 md:left-1/2 md:-translate-x-1/2"
-							>
-								<span class={OFF_STOP}></span>
-							</span>
+					{#if i === fork}
+						<!-- The other branch: off this route, or either one if the kind is unknown. -->
+						<span
+							aria-hidden="true"
+							class="absolute top-3.5 left-7 flex size-6 items-center justify-center md:top-20 md:left-1/2 md:-translate-x-1/2"
+						>
+							<span class={OFF_STOP}></span>
+						</span>
+						{#if alt}
 							<span
 								class="text-muted-foreground absolute inset-x-1 top-[106px] hidden text-center text-xs leading-tight md:block"
 							>
+								<span class="sr-only">or</span>
 								{alt.label}<br />{alt.why}
 							</span>
-						</span>
+						{/if}
 					{/if}
 				</li>
 			{/each}

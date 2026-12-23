@@ -98,9 +98,15 @@ describe.each(['new', 'unarchival'] as const)('submissionStations, %s', (kind) =
 		expect(line('inspect', kind).slice(1, 2)).toEqual(['Inspect:current']);
 	});
 
-	it('infers only Pretest when archived', () => {
+	it('never routes through Inspect once past the manual stage', () => {
+		for (const folder of ['KL', 'recheck', 'pending', 'waiting', 'publish', 'archive']) {
+			expect(submissionStations(folder, kind).map((s) => s.id)).not.toContain('inspect');
+		}
+	});
+
+	it('infers only that it went through Pretest when archived', () => {
 		expect(line('archive', kind)).toEqual([
-			'Pretest:passed',
+			'Pretest:visited',
 			'Newbies:unknown',
 			'Recheck:unknown',
 			'Pending:unknown',
@@ -126,7 +132,7 @@ describe('submissionStations, update', () => {
 	);
 
 	it('knows nothing about Inspect once archived', () => {
-		expect(line('archive', 'update').slice(0, 2)).toEqual(['Pretest:passed', 'Inspect:unknown']);
+		expect(line('archive', 'update').slice(0, 2)).toEqual(['Pretest:visited', 'Inspect:unknown']);
 	});
 
 	it('shows a team member folder', () => {
@@ -162,7 +168,7 @@ describe('submissionStations, any kind', () => {
 		const stations = submissionStations('archive', kind);
 		expect(stations.at(-1)).toMatchObject({ id: 'archive', branch: true, state: 'stopped' });
 		expect(stations.at(-2)).toMatchObject({ id: 'publish', state: 'not-reached' });
-		expect(stations[0].state).toBe('passed');
+		expect(stations[0].state).toBe('visited');
 		for (const s of stations.slice(1, -2)) expect(s.state).toBe('unknown');
 	});
 

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	API_BASE_URL,
+	folderQueue,
 	getSnap,
 	latestPublicationTile,
 	NotReadyError,
@@ -137,6 +138,33 @@ describe('SubmissionRepo', () => {
 			['1.0', '2026-01-01T10:00:00Z', 'Archive']
 		]);
 		expect(versions.other_versions({ pkg_name: 'nope', pkg_version: '1' })).toEqual([]);
+	});
+});
+
+describe('folderQueue', () => {
+	const repo = new SubmissionRepo({
+		...snap,
+		snapshot: {
+			...snap.snapshot,
+			submissions: [
+				sub('a', 'KH', '2026-01-03T10:00:00Z'),
+				sub('b', 'toomany', '2026-01-01T10:00:00Z'),
+				sub('c', 'KH', '2026-01-02T10:00:00Z'),
+				sub('d', 'pretest', '2026-01-02T10:00:00Z')
+			]
+		}
+	});
+
+	it('splits the merged "Other" queue by folder, oldest first', () => {
+		const other = repo.queues.find((q) => q.info.name === 'Other')!;
+		expect(other.queue).toHaveLength(3);
+		expect(folderQueue(other, 'KH').map((s) => s.pkg_name)).toEqual(['c', 'a']);
+		expect(folderQueue(other, 'toomany').map((s) => s.pkg_name)).toEqual(['b']);
+	});
+
+	it('is the whole queue for a known folder', () => {
+		const pretest = repo.queues.find((q) => q.info.name === 'Pretest')!;
+		expect(folderQueue(pretest, 'pretest')).toEqual(pretest.queue);
 	});
 });
 

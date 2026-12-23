@@ -138,6 +138,14 @@ export function find_queue(folder: string) {
 }
 
 /**
+ * The submissions in `folder` itself, oldest first. Unknown folders (reviewer initials,
+ * `toomany`) share the merged "Other" queue; this splits them back out.
+ */
+export function folderQueue(queue: CranQueue, folder: string): Submission[] {
+	return queue.queue.filter((s) => s.folder === folder);
+}
+
+/**
  * The server is up but has no snapshot yet (HTTP 503 after a cold start, or an empty placeholder).
  * Not a real failure: retry soon.
  */

@@ -14,6 +14,7 @@
 	import {
 		CRAN_QUEUES,
 		SITE_URL,
+		folderQueue,
 		parse_pkg_hash,
 		pkg_hash_full,
 		pkg_hash_name
@@ -47,6 +48,8 @@
 	let kind = $derived(pkg ? kindBadge(pkg[0], true) : null);
 	let cran = $derived(pkg ? cranLink(pkg[0]) : null);
 	let place = $derived(pkg ? folderInfo(pkg[0].folder) : null);
+	/** The package's own folder: team member and other folders share one merged queue. */
+	let here = $derived(pkg ? folderQueue(pkg[1], pkg[0].folder) : []);
 
 	/** Newest submission of each other version of this package in the queue (resubmissions). */
 	let otherVersions = $derived(pkg && snapshots.repo ? snapshots.repo.other_versions(pkg[0]) : []);
@@ -64,8 +67,13 @@
 	let copyTrigger: HTMLButtonElement | null = $state(null);
 	let heading: HTMLHeadingElement | null = $state(null);
 
+	/** The copy started from the menu, while the menu closes. */
+	let pendingCopy: Promise<boolean> | null = null;
+
 	async function handleCopy(text: string, field: 'full' | 'name') {
-		const ok = await copyToClipboard(text);
+		const copy = copyToClipboard(text);
+		pendingCopy = copy;
+		const ok = await copy;
 		if (ok) {
 			manualCopy = null;
 			copiedField = field;
@@ -83,16 +91,25 @@
 		copyTrigger?.focus();
 	}
 
-	// Focus and select the fallback field once the menu has closed and returned focus to its trigger.
-	$effect(() => {
-		if (!manualCopy || !manualInput) return;
-		const input = manualInput;
-		const timer = setTimeout(() => {
-			input.focus();
-			input.select();
-		}, 50);
-		return () => clearTimeout(timer);
-	});
+	/**
+	 * The menu closes as soon as an item is picked, before the clipboard answers. Hold focus until
+	 * it does: on failure, focus and select the fallback field; otherwise return to the trigger.
+	 */
+	function onMenuCloseAutoFocus(e: Event) {
+		const copy = pendingCopy;
+		pendingCopy = null;
+		if (!copy) return;
+		e.preventDefault();
+		copy.then(async () => {
+			await tick();
+			if (manualCopy && manualInput) {
+				manualInput.focus();
+				manualInput.select();
+			} else {
+				copyTrigger?.focus();
+			}
+		});
+	}
 
 	// In-page navigation (e.g. to another version) replaces the focused element: move focus to the
 	// new heading. Not on the initial load.
@@ -174,6 +191,7 @@
 						<ChevronDown class="opacity-60" aria-hidden="true" />
 					</DropdownMenu.Trigger>
 					<DropdownMenu.Content
+						onCloseAutoFocus={onMenuCloseAutoFocus}
 						align="end"
 						collisionPadding={16}
 						class="w-80 max-w-[calc(100vw-2rem)]"
@@ -272,13 +290,13 @@
 					<dt class={labelClass}>Position</dt>
 					<dd class="mt-1">
 						<span class="block text-lg font-medium tabular-nums">
-							#{queue.queue.indexOf(sub) + 1}
+							#{here.indexOf(sub) + 1}
 							<span class="text-muted-foreground text-sm font-normal">
-								of {queue.queue.length} in queue
+								of {here.length} in queue
 							</span>
 						</span>
 						<span class="text-muted-foreground mt-0.5 block text-xs">
-							Oldest in queue: {iso2ago(queue.queue[0].file_time, clock.now)}
+							Oldest in queue: {iso2ago(here[0].file_time, clock.now)}
 						</span>
 					</dd>
 				</div>

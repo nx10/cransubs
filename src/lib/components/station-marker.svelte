@@ -5,8 +5,8 @@
 	import X from '@lucide/svelte/icons/x';
 
 	/**
-	 * A station marker in a 24px box. Shape carries the meaning: check (passed), dashed ring
-	 * (optional), ring with a dot (here), cross (ended), plain ring (ahead or unknown).
+	 * A station marker in a 24px box. Shape carries the meaning: check (passed), filled dot
+	 * (went through, outcome unknown), dashed ring (optional), ring with a dot (here), cross (ended), plain ring (ahead or unknown).
 	 * Decorative: the list text says the state.
 	 */
 	let { station, class: className = '' }: { station: Station; class?: string } = $props();
@@ -22,6 +22,8 @@
 		>
 			<Check class="size-2.5" strokeWidth={3.5} />
 		</span>
+	{:else if station.state === 'visited'}
+		<span class="bg-muted-foreground size-3 rounded-full"></span>
 	{:else if station.state === 'maybe'}
 		<span
 			class="border-muted-foreground/80 bg-background size-3.5 rounded-full border-[1.5px] border-dashed"

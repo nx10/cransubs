@@ -10,18 +10,18 @@ import type { SubmissionKind } from './types.js';
  * what lies behind is inferred from the submission's kind. Assumptions:
  *
  * - Every submission starts in Pretest: anywhere past it, Pretest is `passed`.
- * - `new` and `unarchival` submissions are routed to Newbies (CRAN's queue for first-time and
- *   unarchival submissions). Once past it (team member or other folder, Recheck, Pending,
- *   Waiting, Publish), Newbies is `passed`.
+ * - `new` and `unarchival` submissions always go to Newbies, CRAN's queue for first-time and
+ *   unarchival submissions; they do not go through Inspect. Once past Newbies (team member or
+ *   other folder, Recheck, Pending, Waiting, Publish), it is `passed`.
  * - `update` submissions may go to Inspect, but clean updates skip manual inspection, so past it
  *   Inspect is only `maybe`, never `passed`.
  * - Unknown kind: a neutral "Newbies or Inspect" station, nothing inferred (`maybe` once past).
  * - Recheck and Pending are optional: never inferred as `passed`. Waiting needs the maintainer.
- * - Archive can follow any station, including Pretest (automatic rejection), so an archived
- *   package infers nothing beyond Pretest: the stations in between are `unknown` and Publish is
- *   `not-reached`.
- * - If the package is in the other manual queue than its kind suggests (a new package in
- *   Inspect), the real folder wins.
+ * - Archive can follow any station, including Pretest (automatic rejection). An archived package
+ *   went through Pretest (`visited`, outcome unknown), the stations after it are `unknown` and
+ *   Publish is `not-reached`.
+ * - The current folder is always shown truthfully: a package that is in Newbies or Inspect right
+ *   now is shown there, whatever its kind. Only stations behind it are inferred from the kind.
  *
  * Folders this client does not know are shown between manual inspection and Recheck, and only
  * while the package is there: reviewer initials (`KL`) as "CRAN team member KL", anything else
@@ -30,6 +30,7 @@ import type { SubmissionKind } from './types.js';
 
 /**
  * - `passed`: behind, and the package must have gone through it.
+ * - `visited`: behind an archived package: it went through, but may have been rejected there.
  * - `maybe`: behind, but optional: the package may have skipped it.
  * - `current`: the package is here.
  * - `attention`: here, and the maintainer needs to act (Waiting).
@@ -39,13 +40,22 @@ import type { SubmissionKind } from './types.js';
  * - `not-reached`: will not be reached (Publish, after Archive).
  */
 export type StationState =
-	'passed' | 'maybe' | 'current' | 'attention' | 'stopped' | 'upcoming' | 'unknown' | 'not-reached';
+	| 'passed'
+	| 'visited'
+	| 'maybe'
+	| 'current'
+	| 'attention'
+	| 'stopped'
+	| 'upcoming'
+	| 'unknown'
+	| 'not-reached';
 
 export const ACTIVE_STATES: readonly StationState[] = ['current', 'attention', 'stopped'];
 
 /** For screen readers: the state is never conveyed by colour or shape alone. */
 export const STATE_TEXT: Record<StationState, string> = {
 	passed: 'passed',
+	visited: 'went through, may have been rejected here',
 	maybe: 'behind, may have been skipped',
 	current: 'current station',
 	attention: 'current station, the maintainer needs to act',
@@ -125,11 +135,12 @@ export function submissionStations(folder: string, kind: SubmissionKind | null =
 		...extra
 	});
 
-	// The manual station: by kind, unless the package is in the other one.
-	const route = !kind ? null : key === 'newbies' || key === 'inspect' ? key : ROUTES[kind];
+	// The manual station follows the kind, except while the package is actually in a manual queue.
+	const here = key === 'newbies' || key === 'inspect' ? key : null;
+	const route = kind ? (here ?? ROUTES[kind]) : null;
 	const defs: Def[] = [def('pretest', { optional: false, inferred: true })];
 	if (route === 'newbies') {
-		defs.push(def('newbies', { optional: kind === 'update', inferred: key !== 'archive' }));
+		defs.push(def('newbies', { optional: false, inferred: true }));
 	} else if (route === 'inspect') {
 		defs.push(def('inspect'));
 	} else {
@@ -172,8 +183,8 @@ export function submissionStations(folder: string, kind: SubmissionKind | null =
 			state = 'upcoming';
 		} else if (key === 'archive' && d.id === 'publish') {
 			state = 'not-reached';
-		} else if (key === 'archive' && !d.inferred) {
-			state = 'unknown';
+		} else if (key === 'archive') {
+			state = d.id === 'pretest' ? 'visited' : 'unknown';
 		} else {
 			state = d.inferred ? 'passed' : 'maybe';
 		}
