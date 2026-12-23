@@ -77,6 +77,7 @@
 	/** A segment is solid only between two stations the package certainly went through. */
 	function tone(from: StationState, to: StationState): Tone {
 		if (to === 'not-reached') return 'off';
+		if (to === 'stopped') return 'stopped';
 		if (from === 'maybe' || to === 'maybe') return 'maybe';
 		if (from === 'unknown' || to === 'unknown') return 'unknown';
 		return REACHED.includes(to) ? 'reached' : 'ahead';
